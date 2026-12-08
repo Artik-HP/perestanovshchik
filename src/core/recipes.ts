@@ -1,0 +1,155 @@
+// Рецепты: записанные действия, которые повторяются без ИИ — бесплатно и всегда одинаково.
+//
+// Столбцы в рецепте привязаны к НАЗВАНИЯМ заголовков, а не к буквам: «#C» (так ссылается
+// интерфейс) при записи заменяется на «Цена». Поэтому рецепт, записанный на файле А, работает
+// на файле Б, где тот же столбец стоит в другом месте. Перевод делается перед выполнением
+// каждого шага — пока буквы ещё указывают на те столбцы, которые имел в виду пользователь.
+import { z } from 'zod';
+import { colToLetters } from './address';
+import type { OpCall } from './history';
+import { getOp } from './ops/registry';
+import type { KeyColumns } from './key-schema';
+import type { Workbook } from './workbook';
+
+export interface RecipeStep {
+  op: string;
+  params: unknown;
+  /** Что делает шаг, по-русски (из отчёта при записи). */
+  description: string;
+}
+
+export interface Recipe {
+  name: string;
+  created: string;
+  steps: RecipeStep[];
+}
+
+export const zRecipe = z.object({
+  name: z.string().min(1),
+  created: z.string().default(() => new Date().toISOString()),
+  steps: z.array(z.object({ op: z.string(), params: z.unknown(), description: z.string().default('') })).min(1),
+});
+
+/** Операции «над текущим листом»: в рецепте лист не запоминается, рецепт работает на любом листе. */
+const ON_CURRENT_SHEET = new Set([
+  'moveColumns',
+  'moveRows',
+  'reorderColumns',
+  'sortRows',
+  'reverseRows',
+  'moveRowsByCondition',
+  'transferByKey',
+  'moveValuesBetweenColumns',
+  'moveRowsByKey',
+  'orderRowsLike',
+  'appendRows',
+  'groupRows',
+  'splitByColumn',
+  'packColumn',
+  'moveDuplicates',
+  'moveBlankRows',
+  'moveRowsToSheet',
+  'splitByCount',
+  'fillDown',
+]);
+
+const normName = (s: string) => s.toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim(); // i18n-ok: ё → е
+
+/** Ссылка на столбец → название заголовка, если оно однозначно; иначе строгая буква «#C». */
+function nameOf(wb: Workbook, sheet: number, ref: string): string {
+  let col: number;
+  try {
+    col = wb.resolveColumn(sheet, ref);
+  } catch {
+    return ref; // ошибку покажет сама операция
+  }
+  if (wb.hasHeader(sheet)) {
+    const headers = wb.headers(sheet);
+    const h = headers[col];
+    const unique = h && headers.filter((x) => normName(x) === normName(h)).length === 1;
+    if (unique && !/^#?[A-Za-z]{1,3}$/.test(h)) return h;
+  }
+  return `#${colToLetters(col)}`;
+}
+
+/**
+ * Вызов в виде для рецепта: столбцы — названиями, лист «текущий» не запоминается.
+ * params — уже проверенные схемой операции.
+ */
+export function recipeCall(wb: Workbook, call: OpCall): OpCall {
+  // Остальные операции записываются как есть (параметры после проверки не меняются; копировать
+  // их незачем — у переноса между файлами там весь переносимый блок).
+  if (!ON_CURRENT_SHEET.has(call.op)) return call;
+  const p = structuredClone(call.params) as Record<string, unknown>;
+  let sheet: number;
+  try {
+    sheet = wb.sheetId(p.sheet as string | undefined);
+  } catch {
+    return { op: call.op, params: p };
+  }
+  const name = (r: string) => nameOf(wb, sheet, r);
+  switch (call.op) {
+    case 'moveColumns': {
+      p.columns = (p.columns as string[]).map(name);
+      const tg = p.target as { before?: string; after?: string } | string;
+      if (typeof tg === 'object') p.target = tg.before !== undefined ? { before: name(tg.before) } : { after: name(tg.after!) };
+      break;
+    }
+    case 'reorderColumns':
+      if (p.order) p.order = (p.order as string[]).map(name);
+      break;
+    case 'sortRows':
+      p.keys = (p.keys as { column: string }[]).map((k) => ({ ...k, column: name(k.column) }));
+      break;
+    case 'moveRowsByCondition':
+      p.conditions = (p.conditions as { column: string }[]).map((c) => ({ ...c, column: name(c.column) }));
+      break;
+    case 'moveValuesBetweenColumns':
+      p.from = name(p.from as string);
+      p.to = name(p.to as string);
+      if (p.conditions) p.conditions = (p.conditions as { column: string }[]).map((c) => ({ ...c, column: name(c.column) }));
+      break;
+    case 'packColumn':
+    case 'fillDown':
+      if (p.columns) p.columns = (p.columns as string[]).map(name);
+      break;
+    case 'moveDuplicates':
+      if (p.key) p.key = name(p.key as string);
+      break;
+    case 'groupRows':
+    case 'splitByColumn':
+      p.column = name(p.column as string);
+      break;
+    case 'moveRowsByKey':
+    case 'orderRowsLike':
+      // Ключ — столбец ЭТОЙ таблицы; столбцы другой таблицы названы своими заголовками и остаются как есть.
+      p.key = name(p.key as string);
+      break;
+    case 'transferByKey': {
+      const key = p.key as KeyColumns | undefined;
+      if (key) {
+        // После привязки назначения источник должен сохранить прежние ссылки на свои столбцы.
+        p.fromKey ??= key;
+        p.key = Array.isArray(key) ? key.map(name) : name(key);
+      }
+      if (p.columns) {
+        p.columns = (p.columns as (string | { from: string; to: string })[]).map((col) =>
+          typeof col === 'string' ? col : { ...col, to: name(col.to) },
+        );
+      }
+      break;
+    }
+  }
+  delete p.sheet;
+  return { op: call.op, params: p };
+}
+
+/** Шаги рецепта → вызовы для выполнения на листе sheetName. */
+export function recipeCalls(recipe: Recipe, sheetName: string): OpCall[] {
+  return recipe.steps.map((s) => {
+    getOp(s.op); // неизвестная операция — понятная ошибка до выполнения
+    const params = { ...(s.params as Record<string, unknown>) };
+    if (ON_CURRENT_SHEET.has(s.op) && params.sheet === undefined) params.sheet = sheetName;
+    return { op: s.op, params };
+  });
+}

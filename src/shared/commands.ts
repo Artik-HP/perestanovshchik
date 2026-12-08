@@ -1,0 +1,135 @@
+// Команды программы и их горячие клавиши — общий список для меню, подсказок и окна «Горячие клавиши».
+
+export interface CommandDef {
+  cmd: string;
+  key?: string;
+}
+
+export const MENU: { menu: string; items: (CommandDef | '-')[] }[] = [
+  {
+    menu: 'menu.file',
+    items: [
+      { cmd: 'open', key: 'CmdOrCtrl+O' },
+      { cmd: 'save', key: 'CmdOrCtrl+S' },
+      { cmd: 'saveAs', key: 'CmdOrCtrl+Shift+S' },
+      { cmd: 'recover' },
+      '-',
+      { cmd: 'settings' },
+      '-',
+      { cmd: 'closeDoc', key: 'CmdOrCtrl+W' },
+      { cmd: 'quit' },
+    ],
+  },
+  {
+    menu: 'menu.edit',
+    items: [
+      { cmd: 'undo', key: 'CmdOrCtrl+Z' },
+      { cmd: 'redo', key: 'CmdOrCtrl+Y' },
+      '-',
+      { cmd: 'cut', key: 'CmdOrCtrl+X' },
+      { cmd: 'copy', key: 'CmdOrCtrl+C' },
+      { cmd: 'paste', key: 'CmdOrCtrl+V' },
+      { cmd: 'pasteShift', key: 'CmdOrCtrl+Shift+V' },
+      { cmd: 'cancelCut', key: 'Escape' },
+      '-',
+      { cmd: 'selectAll', key: 'CmdOrCtrl+A' },
+    ],
+  },
+  {
+    menu: 'menu.move',
+    items: [
+      { cmd: 'rowsUp', key: 'Alt+Shift+Up' },
+      { cmd: 'rowsDown', key: 'Alt+Shift+Down' },
+      { cmd: 'colsLeft', key: 'Alt+Shift+Left' },
+      { cmd: 'colsRight', key: 'Alt+Shift+Right' },
+      '-',
+      { cmd: 'toStart', key: 'Alt+Shift+Home' },
+      { cmd: 'toEnd', key: 'Alt+Shift+End' },
+      { cmd: 'swap' },
+      '-',
+      { cmd: 'sheetLeft' },
+      { cmd: 'sheetRight' },
+    ],
+  },
+  {
+    menu: 'menu.commands',
+    items: [
+      { cmd: 'commandBar', key: 'CmdOrCtrl+K' },
+      { cmd: 'toggleLog', key: 'CmdOrCtrl+J' },
+      '-',
+      { cmd: 'recordRecipe', key: 'CmdOrCtrl+Shift+R' },
+      { cmd: 'recipes', key: 'CmdOrCtrl+R' },
+      '-',
+      { cmd: 'commandHelp', key: 'CmdOrCtrl+Shift+K' },
+    ],
+  },
+  {
+    menu: 'menu.data',
+    items: [
+      { cmd: 'columnOrder' },
+      { cmd: 'rowOrder' },
+      { cmd: 'moveByCondition' },
+      { cmd: 'moveDuplicates' },
+      { cmd: 'moveBlankRows' },
+      { cmd: 'moveRowsToSheet' },
+      '-',
+      { cmd: 'transferByKey' },
+      { cmd: 'moveValues' },
+      { cmd: 'moveByList' },
+      { cmd: 'orderLike' },
+      { cmd: 'appendRows' },
+      '-',
+      { cmd: 'groupRows' },
+      { cmd: 'splitSheets' },
+      { cmd: 'splitByCount' },
+      { cmd: 'packColumn' },
+      { cmd: 'fillDown' },
+      '-',
+      { cmd: 'transpose' },
+      { cmd: 'moveByAddress' },
+      '-',
+      { cmd: 'sheetToFile' },
+      { cmd: 'sendToOther' },
+      { cmd: 'copyToOther' },
+    ],
+  },
+  {
+    menu: 'menu.view',
+    items: [
+      { cmd: 'splitView' },
+      { cmd: 'switchPane', key: 'F6' },
+      '-',
+      { cmd: 'zoomIn', key: 'CmdOrCtrl+=' },
+      { cmd: 'zoomOut', key: 'CmdOrCtrl+-' },
+      { cmd: 'zoomReset', key: 'CmdOrCtrl+0' },
+      '-',
+      { cmd: 'theme' },
+      { cmd: 'toggleHistory', key: 'CmdOrCtrl+H' },
+    ],
+  },
+  {
+    menu: 'menu.help',
+    items: [{ cmd: 'help', key: 'F1' }, { cmd: 'shortcuts', key: 'CmdOrCtrl+/' }, '-', { cmd: 'openDemo' }],
+  },
+];
+
+/** Действия мышью — для окна «Горячие клавиши». */
+export const MOUSE_ACTIONS = ['mouse.drag', 'mouse.shiftDrag', 'mouse.ctrlDrag', 'mouse.altDrag', 'mouse.ctrlWheel'];
+
+/** «CmdOrCtrl+Shift+Up» → «Ctrl+Shift+↑» для показа пользователю. */
+export function keyLabel(key: string): string {
+  return key
+    .replace('CmdOrCtrl', 'Ctrl')
+    .replace(/\bUp\b/, '↑')
+    .replace(/\bDown\b/, '↓')
+    .replace(/\bLeft\b/, '←')
+    .replace(/\bRight\b/, '→')
+    .replace('Escape', 'Esc')
+    .replace('=', '+')
+    .replace('++', '+=');
+}
+
+export function keyOf(cmd: string): string | undefined {
+  for (const m of MENU) for (const it of m.items) if (it !== '-' && it.cmd === cmd) return it.key;
+  return undefined;
+}

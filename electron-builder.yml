@@ -1,0 +1,69 @@
+# Сборка установщика и portable-версии: npm run dist (результат — в папке dist).
+appId: ru.perestanovshchik.app
+productName: Перестановщик таблиц
+# Имена файлов — латиницей (папка установки, .exe), название в Windows — по-русски.
+executableName: Perestanovshchik
+copyright: Перестановщик таблиц. Распространяется по лицензии GNU GPL v3.
+
+directories:
+  output: dist
+  buildResources: build
+
+files:
+  - out/**/*
+  - package.json
+  - "!**/*.map"
+
+extraResources:
+  - from: resources/ai
+    to: ai
+  - from: build/licenses
+    to: licenses
+  - from: resources/demo
+    to: demo
+
+asar: true
+npmRebuild: false
+# Из языков Chromium оставляем русский и запасной английский — установщик меньше на ~40 МБ.
+electronLanguages:
+  - ru
+  - en-US
+
+win:
+  target:
+    - target: nsis
+      arch: x64
+    - target: portable
+      arch: x64
+  icon: build/icon.ico
+  # Подписи нет: Windows SmartScreen при первом запуске предупредит (см. ИНСТРУКЦИЯ.md).
+  signAndEditExecutable: true
+
+nsis:
+  artifactName: Perestanovshchik-Setup-${version}.exe
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: Перестановщик таблиц
+  uninstallDisplayName: Перестановщик таблиц
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  # Только русский. Важно: при multiLanguageInstaller: false electron-builder собирает установщик
+  # на английском, игнорируя installerLanguages; с одним языком окно выбора языка не показывается.
+  language: "1049"
+  installerLanguages:
+    - ru_RU
+  multiLanguageInstaller: true
+  displayLanguageSelector: false
+  unicode: true
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  include: build/installer.nsh
+
+portable:
+  artifactName: Perestanovshchik-Portable-${version}.exe
+  # Временная папка распаковки — латиницей.
+  unpackDirName: Perestanovshchik

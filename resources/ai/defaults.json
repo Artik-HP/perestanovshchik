@@ -1,0 +1,8 @@
+{
+  "model": "anthropic/claude-haiku-5.5",
+  "baseUrl": "https://openrouter.ai/api/v1",
+  "maxTokens": 4000,
+  "timeoutMs": 60000,
+  "appUrl": "app://perestanovshchik",
+  "appTitle": "Perestanovshchik tablits"
+}

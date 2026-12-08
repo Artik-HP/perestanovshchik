@@ -1,0 +1,56 @@
+{
+  "name": "perestanovshchik",
+  "version": "1.2.0",
+  "description": "Перестановщик таблиц — свободное перемещение данных в Excel-файлах",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p .",
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "test:e2e": "electron-vite build && vitest run --config vitest.e2e.config.mts",
+    "test:perf": "vitest run --config vitest.perf.config.mts",
+    "test:ai-live": "vitest run --config vitest.live.config.mts",
+    "test:all": "npm run typecheck && npm test && npm run test:e2e && npm run test:perf",
+    "icon": "node scripts/make-icon.mjs",
+    "licenses": "node scripts/licenses.mjs",
+    "demo": "node scripts/make-demo.mjs",
+    "dist": "node scripts/build-windows.mjs",
+    "dist:dir": "node scripts/build-windows.mjs --dir",
+    "test:dist": "node scripts/test-dist.mjs"
+  },
+  "license": "GPL-3.0-only",
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "hyperformula": "3.5.0",
+    "iconv-lite": "^0.7.3",
+    "jszip": "^3.10.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "playwright": "^1.65.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "overrides": {
+    "exceljs": {
+      "unzipper": "0.12.5",
+      "uuid": "11.1.1"
+    }
+  },
+  "main": "out/main/index.js",
+  "productName": "Перестановщик таблиц",
+  "author": "Перестановщик таблиц"
+}

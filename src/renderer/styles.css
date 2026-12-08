@@ -1,0 +1,1004 @@
+:root {
+  --ui-bg: #f3f3f3;
+  --ui-panel: #ffffff;
+  --ui-text: #1f1f1f;
+  --ui-muted: #6b6b6b;
+  --ui-border: #d4d4d4;
+  --ui-accent: #217346;
+  --ui-accent-text: #ffffff;
+  --ui-hover: #e6e6e6;
+  --ui-danger: #b3261e;
+  --grid-bg: #ffffff;
+  --grid-line: #e1e1e1;
+  --grid-text: #1f1f1f;
+  --head-bg: #f5f5f5;
+  --head-text: #555555;
+  --head-sel: #d3e7dc;
+  --sel-fill: rgba(33, 115, 70, 0.12);
+  --sel-border: #217346;
+  --drag-ghost: rgba(33, 115, 70, 0.25);
+  --insert-line: #e07b00;
+  --note-mark: #d00000;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --ui-bg: #1e1e1e;
+  --ui-panel: #252526;
+  --ui-text: #e6e6e6;
+  --ui-muted: #9d9d9d;
+  --ui-border: #3c3c3c;
+  --ui-accent: #3a9d68;
+  --ui-hover: #2f2f30;
+  --grid-bg: #1f1f1f;
+  --grid-line: #353535;
+  --grid-text: #e6e6e6;
+  --head-bg: #2b2b2b;
+  --head-text: #b5b5b5;
+  --head-sel: #2f5240;
+  --sel-fill: rgba(58, 157, 104, 0.2);
+  --sel-border: #4fc184;
+  --drag-ghost: rgba(79, 193, 132, 0.25);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  font: 13px 'Segoe UI', Arial, sans-serif;
+  background: var(--ui-bg);
+  color: var(--ui-text);
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* ───── панель инструментов ───── */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  background: var(--ui-panel);
+  border-bottom: 1px solid var(--ui-border);
+  flex-wrap: wrap;
+}
+.toolbar .sep {
+  width: 1px;
+  height: 22px;
+  background: var(--ui-border);
+  margin: 0 4px;
+}
+button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+button:hover:not(:disabled) {
+  background: var(--ui-hover);
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+button.primary {
+  background: var(--ui-accent);
+  color: var(--ui-accent-text);
+}
+button.primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+  background: var(--ui-accent);
+}
+button.bordered {
+  border-color: var(--ui-border);
+}
+button:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 1px;
+}
+
+/* ───── вкладки файлов и листов ───── */
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 6px;
+  background: var(--ui-bg);
+  border-bottom: 1px solid var(--ui-border);
+  overflow-x: auto;
+}
+.tab {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 4px 4px 0 0;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+.tab.active {
+  background: var(--ui-panel);
+  border-color: var(--ui-border);
+}
+.tab .close {
+  margin-left: 6px;
+  padding: 0 4px;
+}
+.sheet-tabs {
+  border-top: 1px solid var(--ui-border);
+  border-bottom: none;
+}
+.sheet-tabs .tab {
+  border-radius: 0 0 4px 4px;
+  border-top: none;
+}
+.sheet-tabs .tab.active {
+  color: var(--ui-accent);
+  font-weight: 600;
+}
+.tab.drop-target {
+  box-shadow: inset 3px 0 0 var(--insert-line);
+}
+
+/* ───── строка формул ───── */
+.formula-bar {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+  height: 26px;
+}
+.formula-bar .addr {
+  width: 90px;
+  padding: 4px 8px;
+  border-right: 1px solid var(--ui-border);
+  font-family: Consolas, monospace;
+}
+.formula-bar .fx {
+  padding: 4px 8px;
+  color: var(--ui-muted);
+  font-style: italic;
+  border-right: 1px solid var(--ui-border);
+}
+.formula-bar .text {
+  flex: 1;
+  padding: 4px 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: Consolas, monospace;
+  user-select: text;
+}
+
+/* ───── середина: таблица и панели ───── */
+.middle {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.grid-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.grid-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.grid-scroller {
+  position: absolute;
+  inset: 0;
+  overflow: scroll;
+  outline: none;
+}
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--ui-muted);
+}
+.empty.drag-over {
+  outline: 3px dashed var(--ui-accent);
+  outline-offset: -12px;
+}
+
+.side-panel {
+  width: 300px;
+  border-left: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.side-panel h3 {
+  margin: 0;
+  padding: 8px 10px;
+  font-size: 13px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-bottom: 1px solid var(--ui-border);
+}
+.side-panel ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+}
+.side-panel li {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ui-border);
+  cursor: pointer;
+}
+.side-panel li:hover {
+  background: var(--ui-hover);
+}
+.side-panel li.undone {
+  opacity: 0.45;
+}
+.side-panel li.current {
+  box-shadow: inset 3px 0 0 var(--ui-accent);
+}
+.side-panel .step {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.side-panel .time {
+  float: right;
+  color: var(--ui-muted);
+  font-size: 11px;
+}
+
+/* ───── строка состояния ───── */
+.status {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 2px 10px;
+  border-top: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+  min-height: 24px;
+  font-size: 12px;
+}
+.status .msg {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.status .msg.hint {
+  color: var(--insert-line);
+  font-weight: 600;
+}
+.status .msg.error {
+  color: var(--ui-danger);
+}
+.status input[type='range'] {
+  width: 100px;
+}
+
+/* ───── диалоги и меню ───── */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+.dialog {
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  padding: 18px 20px;
+  min-width: 380px;
+  max-width: 560px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+}
+.dialog h2 {
+  margin: 0 0 10px;
+  font-size: 16px;
+}
+.dialog p {
+  margin: 0 0 10px;
+  white-space: pre-line;
+}
+.dialog ul {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+.dialog .buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+.dialog label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.dialog table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.dialog td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--ui-border);
+}
+.dialog td.key {
+  font-family: Consolas, monospace;
+  white-space: nowrap;
+}
+.dialog .scroll {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.context-menu {
+  position: fixed;
+  z-index: 200;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+  padding: 4px 0;
+  min-width: 260px;
+}
+.context-menu button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  border-radius: 0;
+  padding: 5px 14px;
+  text-align: left;
+}
+.context-menu .key {
+  color: var(--ui-muted);
+  margin-left: 24px;
+}
+.context-menu hr {
+  border: none;
+  border-top: 1px solid var(--ui-border);
+  margin: 4px 0;
+}
+
+/* ───── «Два файла рядом» ───── */
+.panes {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+}
+.pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.pane + .pane {
+  border-left: 3px solid var(--ui-border);
+}
+.pane.focused .pane-title {
+  box-shadow: inset 0 -2px 0 var(--ui-accent);
+}
+.pane-title {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+}
+.pane-title select {
+  max-width: 100%;
+}
+
+/* ───── окна меню «Данные» ───── */
+.form-dialog {
+  max-width: 640px;
+}
+.form-dialog fieldset {
+  margin: 10px 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+}
+.form-dialog fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+.form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+}
+.form-label {
+  min-width: 80px;
+  color: var(--ui-muted);
+}
+.form-dialog input.wide {
+  width: 100%;
+  box-sizing: border-box;
+}
+.form-error {
+  color: #c62828;
+  margin-top: 6px;
+}
+.order-box {
+  display: flex;
+  gap: 10px;
+}
+.order-list {
+  flex: 1;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
+}
+.order-list li {
+  padding: 4px 8px;
+  cursor: grab;
+  user-select: none;
+}
+.order-list li.current {
+  background: var(--ui-accent);
+  color: #fff;
+}
+.order-list li.droppable:hover {
+  box-shadow: inset 0 3px 0 var(--insert-line);
+}
+.order-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.order-buttons hr {
+  width: 100%;
+  border: none;
+  border-top: 1px solid var(--ui-border);
+}
+
+/* ───── строка команд и журнал ───── */
+.command-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+}
+.command-input {
+  position: relative;
+  flex: 1;
+}
+.command-input input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  font-size: 14px;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  background: var(--ui-bg, #fff);
+  color: inherit;
+}
+.command-input input:focus {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: -1px;
+}
+.suggestions {
+  position: absolute;
+  left: 0;
+  top: 100%;
+  z-index: 50;
+  min-width: 220px;
+  margin: 2px 0 0;
+  padding: 2px 0;
+  list-style: none;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+}
+.suggestions li {
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.suggestions li.current,
+.suggestions li:hover {
+  background: var(--ui-accent);
+  color: #fff;
+}
+.spinner {
+  width: 18px;
+  height: 18px;
+  border: 3px solid var(--ui-border);
+  border-top-color: var(--ui-accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.recording {
+  color: #c62828;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.command-log {
+  max-height: 130px;
+  overflow: auto;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+  font-size: 12px;
+}
+.log-head {
+  position: sticky;
+  top: 0;
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 8px;
+  font-weight: 600;
+  background: var(--ui-panel);
+  border-bottom: 1px solid var(--ui-border);
+}
+.log-empty {
+  padding: 6px 8px;
+  color: var(--ui-muted);
+}
+.log-entry {
+  padding: 4px 8px;
+  border-bottom: 1px dashed var(--ui-border);
+}
+.log-entry.failed .log-result {
+  color: #c62828;
+}
+.log-line {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+.log-meta {
+  color: var(--ui-muted);
+  white-space: nowrap;
+}
+.log-note {
+  color: var(--ui-muted);
+}
+.log-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+.log-actions button {
+  font-size: 12px;
+  padding: 1px 8px;
+}
+
+/* ───── рецепты, настройки ───── */
+.recipe-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 10px;
+  max-height: 360px;
+  overflow: auto;
+}
+.recipe-list > li {
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+}
+.recipe-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.recipe-head .spacer {
+  flex: 1;
+}
+.recipe-edit ol {
+  margin: 6px 0;
+  padding-left: 22px;
+}
+.recipe-edit li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.recipe-edit .step-text {
+  flex: 1;
+}
+.hint {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+/* Справка «Все встроенные команды» */
+.command-help { max-height: 60vh; min-width: 560px; }
+.command-help h4 { margin: 12px 0 4px; }
+.command-help .hint { color: var(--ui-muted); font-size: 12px; margin: 2px 0 6px; }
+.command-help ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.command-help button.example { font-family: inherit; font-size: 12px; padding: 2px 8px; border-radius: 10px; cursor: pointer; }
+
+/* Настройки → ИИ */
+.ai-settings { margin-top: 12px; min-width: 620px; }
+.ai-settings .form-row input[type='password'], .ai-settings .form-row input[data-testid='ai-model'] { flex: 1; min-width: 220px; }
+.ai-settings .hint.error { color: var(--ui-danger); }
+.ai-settings .consent { border: 1px solid var(--ui-accent); border-radius: 6px; padding: 8px 10px; margin: 6px 0; }
+.model-list { list-style: none; margin: 4px 0; padding: 0; max-height: 220px; overflow: auto; border: 1px solid var(--ui-border); border-radius: 4px; }
+.model-list li button { display: flex; gap: 10px; width: 100%; text-align: left; border: 0; background: none; padding: 3px 8px; cursor: pointer; color: inherit; }
+.model-list li button:hover, .model-list li.current button { background: var(--ui-hover); }
+.model-list .model-name { flex: 1; }
+.model-list .model-id, .model-list .model-price { color: var(--ui-muted); font-size: 12px; }
+.model-list .model-price.free { color: var(--ui-accent); }
+
+/* ───────── встроенная справка (F1) ───────── */
+.dialog.help-dialog {
+  width: min(1100px, 94vw);
+  max-width: none;
+  height: 88vh;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px;
+}
+.help-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.help-head h2 {
+  margin: 0;
+  flex: none;
+}
+.help-head input {
+  flex: 1;
+  padding: 5px 8px;
+}
+.help-main {
+  flex: 1;
+  display: flex;
+  gap: 14px;
+  min-height: 0;
+}
+.help-toc {
+  flex: 0 0 250px;
+  overflow-y: auto;
+  border-right: 1px solid var(--ui-border);
+  padding-right: 8px;
+  display: flex;
+  flex-direction: column;
+}
+.help-toc button {
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 5px 6px;
+  border-radius: 4px;
+  color: var(--ui-text);
+  cursor: pointer;
+}
+.help-toc button:hover {
+  background: var(--ui-hover);
+}
+.help-toc button.current {
+  background: var(--ui-accent);
+  color: var(--ui-accent-text);
+}
+.help-body {
+  flex: 1;
+  overflow-y: auto;
+  line-height: 1.5;
+  padding-right: 6px;
+  user-select: text;
+}
+.help-body h2 {
+  font-size: 19px;
+  margin: 4px 0 10px;
+}
+.help-body h3 {
+  font-size: 16px;
+  margin: 18px 0 8px;
+}
+.help-body h4,
+.help-body h5 {
+  font-size: 14px;
+  margin: 14px 0 6px;
+}
+.help-body p {
+  white-space: pre-line;
+}
+.help-body mark {
+  background: #ffe066;
+  color: #1f1f1f;
+  border-radius: 2px;
+}
+.help-body ol,
+.help-body ul {
+  padding-left: 24px;
+  margin: 0 0 10px;
+}
+.help-body li {
+  margin-bottom: 4px;
+}
+.help-body table {
+  border-collapse: collapse;
+  margin: 6px 0 12px;
+  width: auto;
+}
+.help-body th,
+.help-body td {
+  border: 1px solid var(--ui-border);
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.help-body th {
+  background: var(--ui-hover);
+}
+.help-body code {
+  font-family: Consolas, monospace;
+  background: var(--ui-hover);
+  padding: 0 4px;
+  border-radius: 3px;
+}
+.help-body pre {
+  font-family: Consolas, monospace;
+  background: var(--ui-hover);
+  padding: 8px 10px;
+  border-radius: 4px;
+  white-space: pre-wrap;
+}
+.help-body blockquote {
+  margin: 8px 0 12px;
+  padding: 6px 12px;
+  border-left: 4px solid var(--ui-accent);
+  background: var(--ui-hover);
+}
+.help-body .link {
+  color: var(--ui-accent);
+}
+
+/* Окно «Перенести значения по ключу»: предпросмотр результата и вложенные галочки */
+.form-dialog[data-testid='key-transfer'] {
+  box-sizing: border-box;
+  max-height: calc(100dvh - 24px);
+  min-width: min(380px, calc(100vw - 24px));
+  max-width: min(640px, calc(100vw - 24px));
+  overflow: auto;
+}
+.key-preview {
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-top: 8px;
+  background: var(--ui-bg-alt, transparent);
+  max-width: 560px;
+}
+.key-preview > div { margin-top: 4px; }
+.form-dialog label.indent { margin-left: 22px; }
+.form-dialog fieldset.wide { width: 100%; max-height: 180px; overflow: auto; }
+
+/* ───── подсказки при наведении и кнопки «?» ───── */
+.tip {
+  position: fixed;
+  z-index: 10000;
+  max-width: 340px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--ui-panel);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-accent);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  font-size: 13px;
+  line-height: 1.4;
+  pointer-events: none;
+  animation: tip-in 0.12s ease-out;
+}
+@keyframes tip-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tip {
+    animation: none;
+  }
+}
+.tip-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+.tip-head kbd {
+  margin-left: auto;
+  font: inherit;
+  font-size: 11px;
+  padding: 0 6px;
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
+  background: var(--ui-bg);
+  color: var(--ui-muted);
+  white-space: nowrap;
+}
+.tip-how {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--ui-border);
+  color: var(--ui-muted);
+}
+.tip-how span {
+  color: var(--ui-accent);
+  font-weight: 600;
+}
+.help-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  margin-left: 6px;
+  padding: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: 50%;
+  background: var(--ui-bg);
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  vertical-align: middle;
+}
+.help-dot:hover,
+.help-dot:focus-visible {
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+}
+.command-bar .help-dot {
+  margin: 0 2px;
+}
+
+/* ───── каталог образцов ───── */
+/* Окно каталога шире обычных: слева темы, справа список рецептов. */
+.dialog:has(.catalog) {
+  width: min(940px, calc(100vw - 40px));
+  max-width: none;
+}
+.catalog {
+  min-width: 0;
+}
+.catalog-body {
+  display: flex;
+  gap: 12px;
+}
+.catalog-cats {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 210px;
+  flex: none;
+  max-height: 420px;
+  overflow: auto;
+}
+.catalog-cats button {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: none;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  color: inherit;
+}
+.catalog-cats button:hover,
+.catalog-cats button.current {
+  background: var(--ui-hover);
+}
+.catalog-cats button.current {
+  font-weight: 600;
+}
+.catalog-main {
+  flex: 1;
+  min-width: 0;
+}
+.catalog-list {
+  overflow-x: hidden;
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  max-height: 340px;
+  overflow: auto;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+}
+.catalog-list li {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--ui-border);
+}
+.catalog-list li:last-child {
+  border-bottom: 0;
+}
+.catalog-list li.done {
+  opacity: 0.6;
+}
+.catalog-name {
+  font-weight: 600;
+}
+.catalog-steps {
+  margin-left: 22px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.catalog .form-row .spacer {
+  flex: 1;
+}
+
+.key-preview-examples {
+  width: 100%;
+  margin-top: 6px;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.key-preview-examples th,
+.key-preview-examples td {
+  border-bottom: 1px solid var(--ui-border);
+  padding: 3px 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.recovery-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--ui-panel);
+  border-block-end: 1px solid var(--ui-border);
+}
+.recovery-banner span { margin-inline-end: auto; }
+.recovery-files li + li { margin-top: 8px; }
+.recovery-files small {
+  display: block;
+  color: var(--ui-muted);
+  overflow-wrap: anywhere;
+}
