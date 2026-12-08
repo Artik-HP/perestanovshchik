@@ -29,13 +29,20 @@ function startCore(): UtilityProcess {
   p.stdout?.on('data', (d) => process.stdout.write(`[core] ${d}`));
   p.stderr?.on('data', (d) => process.stderr.write(`[core] ${d}`));
   coreReady = new Promise((resolve, reject) => {
-    p.once('message', () => resolve());
+    const onMessage = (message: unknown) => {
+      if (message === 'listening') {
+        p.postMessage({ type: 'init', backupDir: join(app.getPath('userData'), t('dir.backups')) });
+      } else if (message === 'ready') {
+        p.removeListener('message', onMessage);
+        resolve();
+      }
+    };
+    p.on('message', onMessage);
     p.once('exit', (code) => {
       reject(new Error(`core exited: ${code}`));
       if (core === p) core = null;
       for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('core-unavailable');
     });
-    p.once('spawn', () => p.postMessage({ type: 'init', backupDir: join(app.getPath('userData'), t('dir.backups')) }));
   });
   return p;
 }
@@ -77,7 +84,11 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
+const waitingForCore = new Set<number>();
 ipcMain.on('core:connect', async (e) => {
+  const sender = e.sender.id;
+  if (waitingForCore.has(sender)) return;
+  waitingForCore.add(sender);
   try {
     await coreReady;
     if (!core) throw new Error('core unavailable');
@@ -87,6 +98,8 @@ ipcMain.on('core:connect', async (e) => {
     e.sender.postMessage('core-port', null, [port2]);
   } catch {
     if (!e.sender.isDestroyed()) e.sender.send('core-unavailable');
+  } finally {
+    waitingForCore.delete(sender);
   }
 });
 

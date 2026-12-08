@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { colToLetters, lettersToCol } from '../core/address';
 import { t } from '../core/i18n';
 import type { KeyPreview, KeyPreviewResult, KeyTransferOptions } from '../service/types';
-import { Modal, type ColumnChoice } from './dialogs';
+import { conditionArgs, ConditionFields, invalidCondition, Modal, type ColumnChoice, type ConditionDraft } from './dialogs';
 import { HelpDot } from './tips';
 
 // ───────── универсальная форма ─────────
@@ -242,7 +242,10 @@ export function KeyTransferDialog({
   const [picked, setPicked] = useState<string[]>([]);
   const [mappings, setMappings] = useState<{ from: string; to: string }[]>([{ from: '', to: '' }]);
   const [fill, setFill] = useState<'empty' | 'all'>('empty');
-  const [addMissing, setAddMissing] = useState(false);
+  const [rowMode, setRowMode] = useState<'matched' | 'both' | 'missing'>('matched');
+  const [keepFormulas, setKeepFormulas] = useState(false);
+  const [conditions, setConditions] = useState<ConditionDraft[]>([]);
+  const [join, setJoin] = useState<'and' | 'or'>('and');
   const [skipDuplicates, setSkipDuplicates] = useState(false);
   const [move, setMove] = useState(false);
   const [view, setView] = useState<{ options: KeyDialogResult; preview?: KeyPreview; error?: string } | null>(null);
@@ -267,18 +270,22 @@ export function KeyTransferDialog({
     if (extraKeys.length && (!keyFrom || !keyTo || extraKeys.some((k) => !k.from || !k.to))) return null;
     if (columnMode === 'named' && picked.length === 0) return null;
     if (columnMode === 'manual' && mappings.some((pair) => !pair.from || !pair.to)) return null;
+    if (conditions.some(invalidCondition)) return null;
     return {
       from: { docId: s.docId, sheet: s.sheet },
       to: { docId: current.docId, sheet: current.sheet },
       key: extraKeys.length ? [keyTo, ...extraKeys.map((k) => k.to)] : keyTo || undefined,
       fromKey: extraKeys.length ? [keyFrom, ...extraKeys.map((k) => k.from)] : keyFrom || undefined,
       columns: columnMode === 'manual' ? mappings : columnMode === 'named' ? picked : undefined,
-      fill,
-      addMissing,
+      fill: rowMode === 'missing' ? 'empty' : fill,
+      addMissing: rowMode === 'both',
+      onlyMissing: rowMode === 'missing',
+      keepFormulas,
+      sourceFilter: conditions.length ? { conditions: conditionArgs(conditions), join } : undefined,
       skipDuplicates,
       move,
     };
-  }, [sources, src, current.docId, current.sheet, keyTo, keyFrom, extraKeys, columnMode, picked, mappings, fill, addMissing, skipDuplicates, move]);
+  }, [sources, src, current.docId, current.sheet, keyTo, keyFrom, extraKeys, columnMode, picked, mappings, fill, rowMode, keepFormulas, conditions, join, skipDuplicates, move]);
 
   const currentView = options && view?.options === options ? view : null;
   const p = currentView?.preview;
@@ -312,12 +319,8 @@ export function KeyTransferDialog({
     };
   }, [options, preview]);
 
-  const columnOptions = (headers: string[]) =>
-    headers.map((h, i) => (
-      <option key={i} value={ref(i)}>
-        {h ? `${h} (${colToLetters(i)})` : colToLetters(i)}
-      </option>
-    ));
+  const choices = (headers: string[]) => headers.map((h, i) => ({ ref: ref(i), label: h ? `${h} (${colToLetters(i)})` : colToLetters(i) }));
+  const columnOptions = (headers: string[]) => choices(headers).map((choice) => <option key={choice.ref} value={choice.ref}>{choice.label}</option>);
   const canRun = !!p && (p.count > 0 || p.added > 0);
   const updateExtra = (index: number, side: 'from' | 'to', value: string) => {
     setExtraKeys((keys) => keys.map((k, i) => i === index ? { ...k, [side]: value } : k));
@@ -334,7 +337,7 @@ export function KeyTransferDialog({
       okLabel={t('dlg.key.ok')}
       okDisabled={!options || !canRun}
       onCancel={() => onDone(null)}
-      onOk={() => options && onDone(options)}
+      onOk={() => options && p && onDone({ ...options, expectedVersions: p.versions })}
     >
       <p>{t('dlg.key.text', { sheet: curSheet.name, file: cur.name })}</p>
       {sources.length === 0 ? (
@@ -350,6 +353,8 @@ export function KeyTransferDialog({
               setExtraKeys([]);
               setPicked([]);
               setMappings([{ from: '', to: '' }]);
+              setConditions([]);
+              setJoin('and');
             }}>
               {sources.map((s, i) => (
                 <option key={i} value={i}>
@@ -398,6 +403,31 @@ export function KeyTransferDialog({
             </button>
             <HelpDot id="field.compositeKey" />
           </div>
+          <fieldset data-testid="key-source-filter">
+            <legend>
+              {t('dlg.key.sourceFilter')}
+              <HelpDot id="field.keySourceFilter" />
+            </legend>
+            <ConditionFields columns={choices(fromHeaders)} conditions={conditions} join={join} onConditions={setConditions} onJoin={setJoin} optional />
+          </fieldset>
+          <fieldset>
+            <legend>
+              {t('dlg.key.rowMode')}
+              <HelpDot id="field.addMissing" />
+            </legend>
+            <label>
+              <input type="radio" checked={rowMode === 'matched'} onChange={() => setRowMode('matched')} />
+              {t('dlg.key.existingOnly')}
+            </label>
+            <label>
+              <input type="radio" checked={rowMode === 'both'} onChange={() => setRowMode('both')} />
+              {t('dlg.key.add')}
+            </label>
+            <label>
+              <input type="radio" checked={rowMode === 'missing'} onChange={() => setRowMode('missing')} />
+              {t('dlg.key.onlyMissing')}
+            </label>
+          </fieldset>
           <fieldset>
             <legend>{t('dlg.key.what')}</legend>
             <label>
@@ -451,7 +481,7 @@ export function KeyTransferDialog({
               </button>
             </>}
           </fieldset>
-          <fieldset>
+          {rowMode !== 'missing' && <fieldset>
             <legend>
               {t('dlg.key.fill')}
               <HelpDot id="field.fill" />
@@ -464,12 +494,12 @@ export function KeyTransferDialog({
               <input type="radio" checked={fill === 'all'} onChange={() => setFill('all')} />
               {t('dlg.key.fillAll')}
             </label>
-          </fieldset>
-          <label>
-            <input type="checkbox" checked={addMissing} onChange={(e) => setAddMissing(e.target.checked)} />
-            {t('dlg.key.add')}
-            <HelpDot id="field.addMissing" />
-          </label>
+            {fill === 'all' && <label>
+              <input type="checkbox" checked={keepFormulas} onChange={(e) => setKeepFormulas(e.target.checked)} />
+              {t('dlg.key.keepFormulas')}
+              <HelpDot id="field.keyKeepFormulas" />
+            </label>}
+          </fieldset>}
           <label>
             <input type="checkbox" checked={move} onChange={(e) => setMove(e.target.checked)} />
             {t('dlg.key.move')}
@@ -494,6 +524,9 @@ export function KeyTransferDialog({
                 )}
                 {p.skippedDuplicates > 0 && <div className="hint">{t('note.keySkippedDuplicates', { n: p.skippedDuplicates })}</div>}
                 {p.mergedTargets > 0 && <div className="hint">{t('note.keyMergedTargets', { n: p.mergedTargets })}</div>}
+                {p.filteredRows > 0 && <div className="hint">{t('note.keyFilteredRows', { n: p.filteredRows })}</div>}
+                {p.existingRows > 0 && <div className="hint">{t('note.keyExistingRows', { n: p.existingRows })}</div>}
+                {p.protectedFormulas > 0 && <div className="hint">{t('note.keyProtectedFormulas', { n: p.protectedFormulas })}</div>}
                 {p.missingFormulas && <div className="hint">{t('note.addedFormulas')}</div>}
                 {p.missingTotal > 0 && (
                   <div className="hint">{t('dlg.key.previewMissing', { list: p.missing.slice(0, 5).join(', ') + (p.missingTotal > 5 ? ', …' : '') })}</div>
@@ -520,6 +553,7 @@ export function KeyTransferDialog({
             {extraKeys.some((k) => !k.from || !k.to || !keyFrom || !keyTo) && <div className="hint">{t('dlg.key.incomplete')}</div>}
             {columnMode === 'named' && picked.length === 0 && <div className="hint">{t('dlg.key.pick')}</div>}
             {columnMode === 'manual' && mappings.some((pair) => !pair.from || !pair.to) && <div className="hint">{t('dlg.key.incompleteMapping')}</div>}
+            {conditions.some(invalidCondition) && <div className="hint">{t('dlg.key.incompleteFilter')}</div>}
           </div>
         </>
       )}

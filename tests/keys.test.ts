@@ -159,6 +159,71 @@ describe('Перенос по ключу: из Т1 в Т9 туда, где пу�
     expect(grid(wb, 'Т9')[2]).toEqual(['Y', 2]);
   });
 
+  it('фильтр по полям источника не переупорядочивает повторные ключи', () => {
+    const { wb, h } = book({
+      Т1: [['Артикул', 'Статус', 'Приход'], ['A1', 'Архив', 4], ['A1', 'Активен', 8], ['B2', 'Активен', 3]],
+      Т9: [['Артикул', 'Приход'], ['A1', null], ['A1', null], ['B2', null]],
+    });
+    const r = run(h, {
+      key: 'Артикул', columns: ['Приход'], move: true,
+      sourceFilter: { conditions: [{ column: '#B', op: 'eq', value: 'активен' }, { column: '#C', op: 'ge', value: 5 }], join: 'and' },
+    });
+    expect([1, 2, 3].map((row) => wb.value(wb.sheetId('Т9'), row, 1))).toEqual([null, 8, null]);
+    expect([1, 2, 3].map((row) => wb.value(wb.sheetId('Т1'), row, 2))).toEqual([4, null, 3]);
+    expect(r.notes).toContain('Строк источника пропущено по условиям: 2.');
+    expect(r.recipe[0].params).toMatchObject({ sourceFilter: { conditions: [{ column: 'Статус' }, { column: 'Приход' }] } });
+  });
+
+  it('добавление только новых позиций пропускает все вхождения уже известного ключа', () => {
+    const { wb, h } = book({
+      Т1: [['Артикул', 'Приход'], ['А1', 10], ['А1', 11], ['Б1', 7]],
+      Т9: [['Артикул', 'Приход'], ['А1', 3]],
+    });
+    const r = run(h, { key: undefined, columns: ['Приход'], onlyMissing: true, fill: 'all', move: true });
+    expect(grid(wb, 'Т9')).toEqual([['Артикул', 'Приход'], ['А1', 3], ['Б1', 7]]);
+    expect(wb.value(wb.sheetId('Т1'), 1, 1)).toBe(10);
+    expect(wb.value(wb.sheetId('Т1'), 2, 1)).toBe(11);
+    expect(wb.value(wb.sheetId('Т1'), 3, 0)).toBe('Б1');
+    expect(r.notes).toContain('Строк с уже существующим ключом пропущено: 2.');
+    expect(r.overwritten).toBe(0);
+    h.undo();
+    expect(grid(wb, 'Т9')).toEqual([['Артикул', 'Приход'], ['А1', 3]]);
+  });
+
+  it('распознаёт артикул при непересекающихся списках и дописывает даже книгу из одного поля', () => {
+    const { wb, h } = book({ Т1: [['Артикул'], ['Чай']], Т9: [['Артикул'], ['Кофе']] });
+    run(h, { key: undefined, columns: undefined, onlyMissing: true });
+    expect(grid(wb, 'Т9')).toEqual([['Артикул'], ['Кофе'], ['Чай']]);
+  });
+
+  it('повторное добавление после отмены не оставляет пустую строку и сохраняет формулу без ключа', () => {
+    const { wb, h } = book({
+      Т1: [['Артикул', 'Приход'], ['Б1', 7]],
+      Т9: [['Артикул', 'Приход'], ['А1', 3], [null, '=""']],
+    });
+    const target = wb.sheetId('Т9');
+    const options = { key: 'Артикул', columns: ['Приход'], onlyMissing: true };
+    run(h, options);
+    h.undo();
+    run(h, options);
+    expect(wb.raw(target, 2, 1)).toBe('=""');
+    expect(wb.value(target, 3, 0)).toBe('Б1');
+    expect(wb.value(target, 3, 1)).toBe(7);
+    expect(wb.value(target, 4, 0)).toBeNull();
+  });
+
+  it('при замене сохраняет формулы с их исходными значениями и очищает только перенесённые ячейки', () => {
+    const { wb, h } = book({ Т1: [['Артикул', 'Приход'], ['А1', 10], ['Б1', 11]], Т9: [['Артикул', 'Приход'], ['А1', '=2+3'], ['Б1', 6]] });
+    const r = run(h, { key: 'Артикул', columns: ['Приход'], fill: 'all', keepFormulas: true, move: true });
+    const target = wb.sheetId('Т9');
+    expect(wb.raw(target, 1, 1)).toBe('=2+3');
+    expect(wb.value(target, 2, 1)).toBe(11);
+    expect(wb.value(wb.sheetId('Т1'), 1, 1)).toBe(10);
+    expect(wb.value(wb.sheetId('Т1'), 2, 1)).toBeNull();
+    expect(r.overwritten).toBe(1);
+    expect(r.notes).toContain('Формул получателя сохранено: 1.');
+  });
+
   it('составной ключ учитывает обе части, дописывает полные ключи и пропускает неполные', () => {
     const { wb, h } = book({
       Т1: [['Товар', 'Размер', 'Остаток'], ['К1', 'Малый', 3], ['К1', 'Большой', 8], ['К2', 'Средний', 5], ['К2', null, 9]],
@@ -376,6 +441,18 @@ describe('Перенос по ключу между двумя файлами (�
     expect(JSON.stringify(grid(docWb(svc, b.docId), 'Замовлення'))).toBe(before);
   });
 
+  it('старый предпросмотр нельзя применить после изменения источника', async () => {
+    const { svc, a, b } = await open();
+    const options = opts(a, b);
+    const preview = await svc.keyPreview(options);
+    if (!preview.ok) throw new Error(preview.error.message);
+    const before = grid(docWb(svc, b.docId), 'Замовлення');
+    expect((await svc.command(a.docId, { sheet: 0, text: 'столбец B перед A' })).ok).toBe(true);
+    const result = await svc.keyTransfer({ ...options, expectedVersions: preview.preview.versions });
+    expect(result).toMatchObject({ ok: false, error: { code: 'transferPlanChanged' } });
+    expect(grid(docWb(svc, b.docId), 'Замовлення')).toEqual(before);
+  });
+
   it('значения попадают в пустые ячейки второго файла; первый файл не меняется', async () => {
     const { svc, a, b } = await open();
     const r = await svc.keyTransfer(opts(a, b));
@@ -462,6 +539,20 @@ describe('Команды обычными словами: перемещения
   it('распознаёт просьбу пропускать повторяющиеся ключи', () => {
     expect(calls('скопируй из листа Т1 в лист Т9 по «Місце зберігання», пропуская повторяющиеся ключи')).toMatchObject([
       { op: 'transferByKey', params: { key: 'Місце зберігання', skipDuplicates: true } },
+    ]);
+  });
+
+  it('разбирает добавление только отсутствующих с условиями по столбцам источника', () => {
+    const text = 'добавь только отсутствующие позиции из листа Т1 в лист Т9 по «Місце зберігання», если в источнике Приход > 0 и Категорія = «Тест и контроль»';
+    expect(calls(text)).toMatchObject([{ op: 'transferByKey', params: {
+      onlyMissing: true,
+      sourceFilter: { join: 'and', conditions: [{ column: 'Приход', op: 'gt', value: '0' }, { column: 'Категорія', op: 'eq', value: 'Тест и контроль' }] },
+    } }]);
+  });
+
+  it('понимает замену значений с сохранением формул', () => {
+    expect(calls('скопируй из листа Т1 в лист Т9 с заменой, не заменяя формулы')).toMatchObject([
+      { op: 'transferByKey', params: { fill: 'all', keepFormulas: true } },
     ]);
   });
 

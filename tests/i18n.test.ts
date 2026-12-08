@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { hasKey } from '../src/core/i18n';
-import { zCondOp } from '../src/core/ops/condition';
+import { zCondOp } from '../src/core/condition-schema';
 import { MENU, MOUSE_ACTIONS } from '../src/shared/commands';
 import { TOOLBAR } from '../src/renderer/components';
 

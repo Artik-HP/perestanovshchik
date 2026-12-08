@@ -6,17 +6,11 @@ import { t } from '../i18n';
 import { OpError } from '../errors';
 import { copyCells, relocate } from '../relocate';
 import type { Workbook } from '../workbook';
-import { moveAxisBlocks, removeAxisItems, zColumn, zSheet } from './common';
+import { moveAxisBlocks, removeAxisItems, zSheet } from './common';
+import { zCondition, type CondOp, type Condition } from '../condition-schema';
 import { defineOp, type OpResult } from './types';
 
-export const zCondOp = z.enum(['eq', 'ne', 'gt', 'lt', 'ge', 'le', 'contains', 'notContains', 'startsWith', 'endsWith', 'empty', 'notEmpty']);
-export type CondOp = z.infer<typeof zCondOp>;
-
-export const zCondition = z.object({
-  column: zColumn,
-  op: zCondOp.describe(t('schema.condOp')),
-  value: z.union([z.string(), z.number()]).optional().describe(t('schema.condValue')),
-});
+export { zCondition };
 
 const schema = z.object({
   sheet: zSheet,
@@ -88,8 +82,6 @@ function asNumber(v: unknown): number | null {
   if (d) return (Date.UTC(+d[3], +d[2] - 1, +d[1]) - Date.UTC(1899, 11, 30)) / 86_400_000;
   return null;
 }
-
-export type Condition = z.infer<typeof zCondition>;
 
 /** Строки (с нуля, без строки заголовков), удовлетворяющие условиям. */
 export function matchedRows(wb: Workbook, sheet: number, conditions: Condition[], join: 'and' | 'or'): number[] {

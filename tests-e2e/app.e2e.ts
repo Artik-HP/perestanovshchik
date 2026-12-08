@@ -746,6 +746,44 @@ describe('Интерфейс', () => {
     await until(async () => (await read(1, 2, 2, 2)).flat().join() === ',');
   });
 
+  it('добавление только новых активных позиций из другой книги с предпросмотром, команда даёт тот же результат', async () => {
+    const files = [
+      { name: 'Поставщик.xlsx', rows: [['N1', 'Активен', 12, 'Чай'], ['A1', 'Активен', 90, 'Чай'], ['N2', 'Архив', 99, 'Кофе']] },
+      { name: 'Получатель.xlsx', rows: [['A1', 'Есть', 5, 'Чай']] },
+    ];
+    for (const file of files) {
+      const path = join(dir, file.name);
+      const b = new ExcelJS.Workbook();
+      b.addWorksheet('Товары').addRows([['Артикул', 'Статус', 'Приход', 'Категория'], ...file.rows]);
+      await b.xlsx.writeFile(path);
+      await app.evaluate(({ BrowserWindow }, f) => BrowserWindow.getAllWindows()[0].webContents.send('open-path', f), path);
+      await until(async () => (await read(1, 0, 1, 0))[0][0] === file.rows[0][0]);
+    }
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'transferByKey'));
+    const dlg = page.getByTestId('key-transfer');
+    const source = dlg.getByLabel('Откуда');
+    await source.selectOption((await source.locator('option', { hasText: 'Поставщик.xlsx' }).getAttribute('value'))!);
+    await dlg.getByRole('radio', { name: 'Добавить только отсутствующие позиции' }).check();
+    const filter = dlg.getByTestId('key-source-filter');
+    await filter.getByRole('button', { name: 'Добавить условие' }).click();
+    await filter.getByLabel('Столбец', { exact: true }).selectOption('#B');
+    await filter.getByLabel('Значение', { exact: true }).fill('Активен');
+    const preview = dlg.getByTestId('key-preview');
+    await preview.getByText('Строк источника пропущено по условиям: 1.').waitFor();
+    expect(await preview.innerText()).toContain('Строк с уже существующим ключом пропущено: 1.');
+    await dlg.getByTestId('ok').click();
+    const result = () => read(1, 0, 3, 2);
+    const expected = [['A1', 'Есть', '5'], ['N1', 'Активен', '12'], ['', '', '']];
+    await until(async () => JSON.stringify(await result()) === JSON.stringify(expected), 10_000, result);
+    await page.keyboard.press('Control+z');
+    await until(async () => (await result())[1][0] === '');
+    const command = page.getByTestId('command-input');
+    await page.keyboard.press('Control+k');
+    await command.fill('добавь только отсутствующие позиции из файла Поставщик в файл Получатель по Артикулу, если в источнике Статус равен Активен');
+    await command.press('Enter');
+    await until(async () => JSON.stringify(await result()) === JSON.stringify(expected), 10_000, result);
+  });
+
   it('в окне не было ошибок JavaScript', () => {
     expect(pageErrors).toEqual([]);
   });

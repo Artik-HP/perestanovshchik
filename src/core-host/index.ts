@@ -58,3 +58,6 @@ process.parentPort.on('message', (e) => {
     port.start();
   }
 });
+
+// Отвечаем после установки обработчика, чтобы не потерять инициализацию при холодном старте.
+process.parentPort.postMessage('listening');

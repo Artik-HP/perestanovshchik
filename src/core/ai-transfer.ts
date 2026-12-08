@@ -4,7 +4,7 @@
 // Содержимое второго файла ИИ не получает — только структуру: имя, листы, заголовки.
 import { z } from 'zod';
 import { t } from './i18n';
-import { zColumnSpec, zKeyColumns } from './key-schema';
+import { keySelectiveFields, zColumnSpec, zKeyColumns } from './key-schema';
 
 export const TRANSFER_TOOL = 'transferBetweenFiles';
 
@@ -23,6 +23,7 @@ export const zAiTransfer = z.object({
   fill: z.enum(['empty', 'all']).default('empty').describe(t('schema.ai.fill')),
   addMissing: z.boolean().default(false).describe(t('schema.ai.addMissing')),
   skipDuplicates: z.boolean().default(false).describe(t('schema.skipKeyDuplicates')),
+  ...keySelectiveFields,
   move: z.boolean().default(false).describe(t('schema.ai.move')),
 });
 

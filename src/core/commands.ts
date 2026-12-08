@@ -9,6 +9,7 @@
 // варианты для одного уточняющего вопроса.
 import { colToLetters, lettersToCol, parseSheetRange, quoteSheet, rectToA1 } from './address';
 import type { OpCall } from './history';
+import type { CondOp, Condition } from './condition-schema';
 import { parseTransfer, type ParsedTransfer } from './free-transfer';
 import { norm, splitList, stem, stemPhrase, unquote } from './words';
 
@@ -108,7 +109,7 @@ function cellArg(s: string): string | null {
   return p.sheet ? `${quoteSheet(p.sheet)}!${cell}` : cell;
 }
 
-const OPS: [RegExp, string][] = [
+const OPS: [RegExp, CondOp][] = [
   [/^(?:!=|<>|≠|не\s+равн[оаы]?|не\s+равен)$/i, 'ne'],
   [/^(?:>=|≥|не\s+меньше)$/i, 'ge'],
   [/^(?:<=|≤|не\s+больше)$/i, 'le'],
@@ -132,7 +133,7 @@ const OP_RE =
 const foldOrEqual = (s: string) =>
   s.replace(/\s+больше\s+или\s+равн[а-яё]*\s+/ig, ' ≥ ').replace(/\s+меньше\s+или\s+равн[а-яё]*\s+/ig, ' ≤ ');
 
-function condition(s: string, ctx: ParseContext): { column: string; op: string; value?: string } | null {
+function condition(s: string, ctx: ParseContext): { column: string; op: CondOp; value?: string } | null {
   const m = OP_RE.exec(s);
   if (!m || m.index === 0) return null;
   const column = columnRef(s.slice(0, m.index), ctx);
@@ -228,17 +229,26 @@ function sheetRef(raw: string, ctx: ParseContext): string | null {
 }
 
 /** «Остаток = 0 и Статус пусто» → условия и способ объединения; null — часть не разобрана. */
-function parseConditions(text: string, ctx: ParseContext): { conds: { column: string; op: string; value?: string }[]; join: 'and' | 'or' } | null {
-  const parts = foldOrEqual(text).split(/\s+(и|или)\s+/i);
-  const conds: { column: string; op: string; value?: string }[] = [];
-  let join: 'and' | 'or' = 'and';
+function parseConditions(text: string, ctx: ParseContext): { conds: Condition[]; join: 'and' | 'or' } | null {
+  const parts = [''];
+  for (const [i, span] of text.split(/(«[^»]*»|"[^"]*"|'[^']*')/).entries()) {
+    const clauses = i % 2 ? [span] : foldOrEqual(span).split(/\s+(и|или)\s+/i);
+    parts[parts.length - 1] += clauses[0];
+    parts.push(...clauses.slice(1));
+  }
+  const conds: Condition[] = [];
+  let join: 'and' | 'or' | undefined;
   for (let i = 0; i < parts.length; i += 2) {
-    const c = condition(parts[i], ctx);
+    const c = condition(parts[i].trim(), ctx);
     if (!c) return null;
     conds.push(c);
-    if (parts[i + 1]?.toLowerCase() === 'или') join = 'or';
+    if (parts[i + 1]) {
+      const operator = parts[i + 1].toLowerCase() === 'или' ? 'or' : 'and';
+      if (join && join !== operator) return null;
+      join = operator;
+    }
   }
-  return { conds, join };
+  return { conds, join: join ?? 'and' };
 }
 
 
@@ -665,7 +675,10 @@ export function parseCommand(text: string, ctx: ParseContext): ParseResult {
   for (let part of parts) {
     const raw = untangle(part.trim()); // с глаголом: «перенеси»/«скопируй» различают перенос и копирование
     // Перенос значений между таблицами и файлами — разбор по смыслу, до жёстких шаблонов.
-    const tr = parseTransfer(raw, ctx);
+    const tr = parseTransfer(raw, ctx, (text, headers) => {
+      const parsed = parseConditions(text, { ...ctx, headers });
+      return parsed && { conditions: parsed.conds, join: parsed.join };
+    });
     if (tr) {
       if (tr.from.docId !== tr.to.docId) {
         // Между файлами в одной команде с другими действиями не выполняется: у файлов раздельные истории.
@@ -675,6 +688,9 @@ export function parseCommand(text: string, ctx: ParseContext): ParseResult {
       if (tr.key) p.key = tr.key;
       if (tr.fromKey) p.fromKey = tr.fromKey;
       if (tr.skipDuplicates) p.skipDuplicates = true;
+      if (tr.sourceFilter) p.sourceFilter = tr.sourceFilter;
+      if (tr.onlyMissing) p.onlyMissing = true;
+      if (tr.keepFormulas) p.keepFormulas = true;
       if (tr.columns) p.columns = tr.columns;
       if (tr.fill === 'all') p.fill = 'all';
       if (tr.addMissing) p.addMissing = true;

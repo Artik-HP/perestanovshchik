@@ -8,6 +8,8 @@ import type { AiSettingsPatch, AiSettingsView } from '../shared/ai';
 import type { RecoveryItem } from '../service/types';
 import { AiSettingsSection, aiPatch, type AiDraft } from './ai-settings';
 import { t } from '../core/i18n';
+import type { Condition } from '../core/condition-schema';
+import { CONDITION_OPS, type CondOp } from '../shared/conditions';
 
 export interface ColumnChoice {
   /** «Цена (B)» — для показа. */
@@ -275,11 +277,61 @@ export function RowOrderDialog({ columns, onDone }: { columns: ColumnChoice[]; o
 
 // ───────── Переместить по условию ─────────
 
-const OPS = ['eq', 'ne', 'gt', 'lt', 'ge', 'le', 'contains', 'notContains', 'startsWith', 'endsWith', 'empty', 'notEmpty'] as const;
-export type CondOp = (typeof OPS)[number];
+export type ConditionDraft = { column: string; op: CondOp; value: string };
+const needsValue = (op: CondOp) => op !== 'empty' && op !== 'notEmpty';
+export const conditionArgs = (conditions: ConditionDraft[]): Condition[] =>
+  conditions.map((c) => ({ ...c, value: needsValue(c.op) ? c.value : undefined }));
+export const invalidCondition = (c: ConditionDraft): boolean =>
+  !c.column || (needsValue(c.op) && c.value.trim() === '' && c.op !== 'eq' && c.op !== 'ne');
+
+export function ConditionFields({
+  columns, conditions, join, onConditions, onJoin, optional = false,
+}: {
+  columns: ColumnChoice[];
+  conditions: ConditionDraft[];
+  join: 'and' | 'or';
+  onConditions: (value: ConditionDraft[]) => void;
+  onJoin: (value: 'and' | 'or') => void;
+  optional?: boolean;
+}) {
+  const patch = (i: number, p: Partial<ConditionDraft>) => onConditions(conditions.map((c, j) => j === i ? { ...c, ...p } : c));
+  return (
+    <>
+      {conditions.length > 1 && (
+        <div className="form-row">
+          <select aria-label={t('dlg.condition.join')} value={join} onChange={(e) => onJoin(e.target.value as 'and' | 'or')}>
+            <option value="and">{t('dlg.condition.and')}</option>
+            <option value="or">{t('dlg.condition.or')}</option>
+          </select>
+          <HelpDot id="field.join" />
+        </div>
+      )}
+      {conditions.map((c, i) => (
+        <div className="form-row" key={i}>
+          <span className="form-label">{t('dlg.condition.where')}</span>
+          <select aria-label={t('dlg.column')} value={c.column} onChange={(e) => patch(i, { column: e.target.value })}>
+            {columns.map((x) => <option key={x.ref} value={x.ref}>{x.label}</option>)}
+          </select>
+          <select aria-label={t('dlg.condition.op')} value={c.op} onChange={(e) => patch(i, { op: e.target.value as CondOp })}>
+            {CONDITION_OPS.map((op) => <option key={op} value={op}>{t(`dlg.condition.op.${op}`)}</option>)}
+          </select>
+          {needsValue(c.op) && <input aria-label={t('dlg.condition.value')} value={c.value} onChange={(e) => patch(i, { value: e.target.value })} />}
+          {(optional || conditions.length > 1) && (
+            <button type="button" title={t('dlg.remove')} onClick={() => onConditions(conditions.filter((_, j) => j !== i))}>
+              {t('dlg.removeMark')}
+            </button>
+          )}
+        </div>
+      ))}
+      <button type="button" disabled={!columns.length} onClick={() => onConditions([...conditions, { column: columns[0]?.ref ?? '', op: 'eq', value: '' }])}>
+        {t('dlg.condition.add')}
+      </button>
+    </>
+  );
+}
 
 export interface ConditionResult {
-  conditions: { column: string; op: CondOp; value?: string }[];
+  conditions: Condition[];
   join: 'and' | 'or';
   to: 'start' | 'end' | 'newFile' | { sheet: string };
   /** Скопировать на лист, оставив строки на месте. */
@@ -296,14 +348,12 @@ export function ConditionDialog({
   sheets: string[];
   onDone: (r: ConditionResult | null) => void;
 }) {
-  const [conds, setConds] = useState<{ column: string; op: CondOp; value: string }[]>([{ column: columns[0]?.ref ?? '', op: 'eq', value: '' }]);
+  const [conds, setConds] = useState<ConditionDraft[]>([{ column: columns[0]?.ref ?? '', op: 'eq', value: '' }]);
   const [join, setJoin] = useState<'and' | 'or'>('and');
   const [dest, setDest] = useState<'sheet' | 'start' | 'end' | 'newFile'>('sheet');
   const [sheet, setSheet] = useState(sheets[0] ?? t('dlg.condition.defaultSheet'));
   const [copy, setCopy] = useState(false);
-  const patch = (i: number, p: Partial<(typeof conds)[number]>) => setConds(conds.map((c, j) => (j === i ? { ...c, ...p } : c)));
-  const needsValue = (op: CondOp) => op !== 'empty' && op !== 'notEmpty';
-  const bad = (dest === 'sheet' && !sheet.trim()) || conds.some((c) => needsValue(c.op) && c.value.trim() === '' && c.op !== 'eq' && c.op !== 'ne');
+  const bad = (dest === 'sheet' && !sheet.trim()) || conds.some(invalidCondition);
   return (
     <Modal
       title={t('dlg.condition.title')}
@@ -313,7 +363,7 @@ export function ConditionDialog({
       onCancel={() => onDone(null)}
       onOk={() =>
         onDone({
-          conditions: conds.map((c) => ({ column: c.column, op: c.op, value: needsValue(c.op) ? c.value : undefined })),
+          conditions: conditionArgs(conds),
           join,
           to: dest === 'sheet' ? { sheet: sheet.trim() } : dest,
           copy: dest === 'sheet' && copy,
@@ -321,46 +371,7 @@ export function ConditionDialog({
       }
     >
       <p>{t('dlg.condition.text')}</p>
-      {conds.map((c, i) => (
-        <div className="form-row" key={i}>
-          {i > 0 ? (
-            <>
-              <select aria-label={t('dlg.condition.join')} value={join} onChange={(e) => setJoin(e.target.value as 'and' | 'or')}>
-                <option value="and">{t('dlg.condition.and')}</option>
-                <option value="or">{t('dlg.condition.or')}</option>
-              </select>
-              <HelpDot id="field.join" />
-            </>
-          ) : (
-            <span className="form-label">{t('dlg.condition.where')}</span>
-          )}
-          <select aria-label={t('dlg.column')} value={c.column} onChange={(e) => patch(i, { column: e.target.value })}>
-            {columns.map((x) => (
-              <option key={x.ref} value={x.ref}>
-                {x.label}
-              </option>
-            ))}
-          </select>
-          <select aria-label={t('dlg.condition.op')} value={c.op} onChange={(e) => patch(i, { op: e.target.value as CondOp })}>
-            {OPS.map((op) => (
-              <option key={op} value={op}>
-                {t(`dlg.condition.op.${op}`)}
-              </option>
-            ))}
-          </select>
-          {needsValue(c.op) && (
-            <input aria-label={t('dlg.condition.value')} value={c.value} onChange={(e) => patch(i, { value: e.target.value })} />
-          )}
-          {conds.length > 1 && (
-            <button type="button" title={t('dlg.remove')} onClick={() => setConds(conds.filter((_, j) => j !== i))}>
-              {t('dlg.removeMark')}
-            </button>
-          )}
-        </div>
-      ))}
-      <button type="button" onClick={() => setConds([...conds, { column: columns[0]?.ref ?? '', op: 'eq', value: '' }])}>
-        {t('dlg.condition.add')}
-      </button>
+      <ConditionFields columns={columns} conditions={conds} join={join} onConditions={setConds} onJoin={setJoin} />
       <fieldset>
         <legend>
           {t('dlg.condition.dest')}

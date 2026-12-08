@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { colToLetters } from './address';
 import type { OpCall } from './history';
 import { getOp } from './ops/registry';
-import type { KeyColumns } from './key-schema';
+import type { KeyColumns, SelectiveKeyOptions } from './key-schema';
 import type { Workbook } from './workbook';
 
 export interface RecipeStep {
@@ -126,12 +126,16 @@ export function recipeCall(wb: Workbook, call: OpCall): OpCall {
       p.key = name(p.key as string);
       break;
     case 'transferByKey': {
+      const sourceSheet = wb.sheetId(p.from as string);
+      const sourceName = (ref: string) => nameOf(wb, sourceSheet, ref);
       const key = p.key as KeyColumns | undefined;
       if (key) {
         // После привязки назначения источник должен сохранить прежние ссылки на свои столбцы.
         p.fromKey ??= key;
         p.key = Array.isArray(key) ? key.map(name) : name(key);
       }
+      const filter = p.sourceFilter as SelectiveKeyOptions['sourceFilter'];
+      if (filter) p.sourceFilter = { ...filter, conditions: filter.conditions.map((c) => ({ ...c, column: sourceName(c.column) })) };
       if (p.columns) {
         p.columns = (p.columns as (string | { from: string; to: string })[]).map((col) =>
           typeof col === 'string' ? col : { ...col, to: name(col.to) },

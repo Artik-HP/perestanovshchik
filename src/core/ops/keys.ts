@@ -10,13 +10,13 @@ import type { CellValue } from 'hyperformula';
 import { cellKey, colToLetters } from '../address';
 import { OpError } from '../errors';
 import { q, t } from '../i18n';
-import { zColumnSpec, zKeyColumns, type ColumnSpec, type KeyColumns } from '../key-schema';
+import { keySelectiveFields, zColumnSpec, zKeyColumns, type ColumnSpec, type KeyColumns, type SelectiveKeyOptions } from '../key-schema';
 import { resolveColumnIn, isEmptyContent, type Workbook } from '../workbook';
 import { remapAxis } from '../meta';
 import { protectText } from '../text';
 import { checkNoRowMerges } from './axis';
 import { zColumn, zSheet } from './common';
-import { moveMatchedRows } from './condition';
+import { matchCondition, moveMatchedRows } from './condition';
 import { defineOp } from './types';
 
 export type Scalar = string | number | boolean;
@@ -80,7 +80,7 @@ export function normKey(v: unknown): string {
 
 // ───────────────────────── план переноса ─────────────────────────
 
-export interface KeyOptions {
+export interface KeyOptions extends SelectiveKeyOptions {
   /** Столбец-ключ получателя; не указан — ключ определяется по данным (см. detectKeys). */
   key?: KeyColumns;
   fromKey?: KeyColumns;
@@ -122,6 +122,9 @@ export interface KeyPlan {
   duplicatesTo: number;
   skippedDuplicates: number;
   mergedTargets: number;
+  filteredRows: number;
+  existingRows: number;
+  protectedFormulas: number;
   /** Пустые столбцы с формулами в новых строках. */
   missingFormulas: boolean;
   /** Пары столбцов (источник → получатель). */
@@ -151,7 +154,7 @@ function columnPairs(twb: Workbook, tsheet: number, src: SourceTable, o: KeyOpti
       const ti = findTarget(h);
       if (ti >= 0 && !targetKeys.includes(ti)) out.push({ s: i, t: ti });
     });
-    if (out.length === 0) throw new OpError('noCommonColumns', { from: src.label, to: twb.sheetName(tsheet) });
+    if (out.length === 0 && !o.onlyMissing && !o.addMissing) throw new OpError('noCommonColumns', { from: src.label, to: twb.sheetName(tsheet) });
   } else for (const spec of o.columns) {
     if (typeof spec === 'string') {
       const s = resolveColumnIn(src.headers, spec);
@@ -221,13 +224,29 @@ export function detectKeys(twb: Workbook, tsheet: number, src: SourceTable): { t
   return best;
 }
 
+function missingRowsKey(wb: Workbook, sheet: number, src: SourceTable) {
+  // В двух полностью разных выгрузках совпадений значений может не быть вообще.
+  // Опираемся на заголовок лишь при одной однозначной паре столбцов-идентификаторов.
+  const identifier = /^(артикул|артикул товар[ау]|код товар[ау]|штрихкод|штрих-код|sku|ean|gtin|product id)$/i; // i18n-ok: допустимые заголовки Excel
+  if (!wb.hasHeader(sheet)) return null;
+  const names = wb.headers(sheet).map(normKey);
+  const candidates = src.headers.flatMap((h, sKey) => {
+    const title = normKey(h);
+    if (!identifier.test(title) || src.headers.filter((x) => normKey(x) === title).length !== 1) return [];
+    const tKey = names.indexOf(title);
+    return tKey >= 0 && tKey === names.lastIndexOf(title) ? [{ sKey, tKey }] : [];
+  });
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
 export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable, o: KeyOptions): KeyPlan {
   const first = twb.hasHeader(tsheet) ? 1 : 0;
   const { rows: tRows, cols: tCols } = twb.size(tsheet);
   let targetKeys: number[];
   let sourceKeys: number[];
   if (!o.key && !o.fromKey) {
-    const { tKey, sKey } = detectKeys(twb, tsheet, src);
+    const byHeader = o.onlyMissing ? missingRowsKey(twb, tsheet, src) : null;
+    const { tKey, sKey } = byHeader ?? detectKeys(twb, tsheet, src);
     targetKeys = [tKey];
     sourceKeys = [sKey];
   } else {
@@ -250,10 +269,15 @@ export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable,
     }
   }
   const pairs = columnPairs(twb, tsheet, src, o, sourceKeys, targetKeys);
+  const conditionColumns = o.sourceFilter?.conditions.map((condition) => {
+    const column = resolveColumnIn(src.headers, condition.column);
+    if (column >= src.cols) throw new OpError('columnNotFound', { name: condition.column });
+    return { ...condition, index: column };
+  }) ?? [];
   const plan: KeyPlan = {
     writes: [], rowsTouched: 0, matched: 0, busy: 0, replaced: 0, missing: [], added: 0,
     targetKeys, sourceKeys, pairs, blankKeys: 0, duplicatesFrom: 0, duplicatesTo: 0,
-    skippedDuplicates: 0, mergedTargets: 0, missingFormulas: false,
+    skippedDuplicates: 0, mergedTargets: 0, filteredRows: 0, existingRows: 0, protectedFormulas: 0, missingFormulas: false,
   };
 
   const index = new Map<string, number[]>();
@@ -276,20 +300,30 @@ export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable,
   const touched = new Set<number>();
   const missingSeen = new Set<string>();
   const merges = twb.meta.get(tsheet)!.merges;
-  let nextNew = merges.reduce((row, merge) => Math.max(row, merge.r2 + 1), tRows);
+  let nextNew: number | undefined;
 
   src.rows.forEach((srow, i) => {
     const keyValues = sourceKeys.map((col) => srow[col]);
     const k = rowKey(keyValues);
+    const occ = k ? seen.get(k) ?? 0 : 0;
+    // Условия отбирают строки для записи. Номера повторов определяются всей исходной таблицей.
+    if (k) seen.set(k, occ + 1);
+    if (occ > 0) plan.duplicatesFrom++;
+    const matches = (c: (typeof conditionColumns)[number]) => matchCondition(srow[c.index], c.op, c.value);
+    if (conditionColumns.length && !(o.sourceFilter?.join === 'or' ? conditionColumns.some(matches) : conditionColumns.every(matches))) {
+      plan.filteredRows++;
+      return;
+    }
     if (!k) {
       plan.blankKeys++;
       return;
     }
-    const occ = seen.get(k) ?? 0;
-    seen.set(k, occ + 1);
-    if (occ > 0) plan.duplicatesFrom++;
     // Одинаковые ключи сопоставляются по порядку появления: первая с первой, вторая со второй.
     const candidates = index.get(k);
+    if (o.onlyMissing && candidates?.length) {
+      plan.existingRows++;
+      return;
+    }
     if (o.skipDuplicates && ((sourceCounts.get(k) ?? 0) > 1 || (candidates?.length ?? 0) > 1)) {
       plan.skippedDuplicates++;
       return;
@@ -297,12 +331,23 @@ export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable,
     const target = candidates?.[occ];
     const rowId = src.rowIds[i];
     if (target === undefined) {
-      if (!o.addMissing) {
+      if (!o.addMissing && !o.onlyMissing) {
         if (!missingSeen.has(k)) {
           missingSeen.add(k);
           plan.missing.push(keyValues.map((v) => String(v).trim()).join(' / '));
         }
         return;
+      }
+      if (nextNew === undefined) {
+        const minRow = merges.reduce((row, merge) => Math.max(row, merge.r2 + 1), first);
+        nextNew = Math.max(minRow, tRows);
+        // После отмены HyperFormula может сохранить размер уже пустых строк.
+        trailing: while (nextNew > minRow) {
+          for (let col = 0; col < tCols; col++) {
+            if (!isEmptyContent(twb.raw(tsheet, nextNew - 1, col))) break trailing;
+          }
+          nextNew--;
+        }
       }
       const row = nextNew++;
       if (row >= 1_048_576) throw new OpError('rangeOutOfSheet', { range: String(row + 1) });
@@ -329,6 +374,10 @@ export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable,
       const busy = !isEmptyContent(cur);
       if (busy && o.fill === 'empty') {
         plan.busy++;
+        continue;
+      }
+      if (o.keepFormulas && typeof cur === 'string' && cur.startsWith('=')) {
+        plan.protectedFormulas++;
         continue;
       }
       const replacement = typeof v === 'string' ? protectText(v) : v;
@@ -384,6 +433,9 @@ function keyReport(wb: Workbook, tsheet: number, plan: KeyPlan, from: string, mo
   if (plan.busy > 0) notes.push(t('note.busy', { n: plan.busy }));
   if (plan.skippedDuplicates > 0) notes.push(t('note.keySkippedDuplicates', { n: plan.skippedDuplicates }));
   if (plan.mergedTargets > 0) notes.push(t('note.keyMergedTargets', { n: plan.mergedTargets }));
+  if (plan.filteredRows > 0) notes.push(t('note.keyFilteredRows', { n: plan.filteredRows }));
+  if (plan.existingRows > 0) notes.push(t('note.keyExistingRows', { n: plan.existingRows }));
+  if (plan.protectedFormulas > 0) notes.push(t('note.keyProtectedFormulas', { n: plan.protectedFormulas }));
   if (plan.added > 0) notes.push(t('note.added', { n: plan.added }));
   if (plan.missing.length > 0) {
     const list = plan.missing.slice(0, 5).join(', ') + (plan.missing.length > 5 ? ', …' : '');
@@ -420,6 +472,7 @@ const keyFields = {
   fill: z.enum(['empty', 'all']).default('empty').describe(t('schema.keyFill')),
   addMissing: z.boolean().default(false).describe(t('schema.addMissing')),
   skipDuplicates: z.boolean().default(false).describe(t('schema.skipKeyDuplicates')),
+  ...keySelectiveFields,
 };
 
 export const transferByKey = defineOp({

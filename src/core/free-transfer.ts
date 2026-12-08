@@ -7,7 +7,7 @@
 //   4) откуда и куда — по маркерам «из/с/от» и «в/на/для», в любом порядке; место — лист, файл или «магазин Т1»,
 //      название файла узнаётся по любому слову из имени («Т1» → sales-order-t1-20260923.xlsx).
 import type { ParseContext, ParseDoc } from './commands';
-import type { KeyColumns } from './key-schema';
+import type { KeyColumns, SelectiveKeyOptions } from './key-schema';
 import { fold, norm, splitList, stemPhrase, unquote } from './words';
 
 export interface Place {
@@ -15,7 +15,7 @@ export interface Place {
   sheet: string;
 }
 
-export interface ParsedTransfer {
+export interface ParsedTransfer extends SelectiveKeyOptions {
   from: Place;
   to: Place;
   /** Столбец-ключ; не назван — определяется по данным. */
@@ -143,6 +143,9 @@ const KEEP_IN_SOURCE = /\s*,?\s*(?:не\s+(?:убирая|удаляя|стир�
 const KEY_TAIL =
   /\s+(?:по|ориентируясь\s+на|сверяя\s+по|сопоставляя\s+по|сверив\s+по|ключ(?:ом)?|где\s+совпада[а-яё]+|у\s+которых\s+совпада[а-яё]+|с\s+совпадающ[а-яё]+)\s+(?:совпадени[юя]\s+)?(?:(?:ключу|ключом|столбцу|колонке|полю|признаку|значению)\s+)?(.+)$/i;
 const SKIP_DUPLICATES = /\s*,?\s*(?:пропуска[йя]\s+повторяющиеся\s+ключи|пропуска[йя]\s+неоднозначные\s+совпадения)(?=\s|,|$)/i;
+const ONLY_MISSING = /\s*,?\s*только\s+(?:отсутствующ[а-яё]+|нов[а-яё]+|недостающ[а-яё]+)\s+(?:товар[а-яё]*|позици[а-яё]*|строк[а-яё]*|артикул[а-яё]*)(?=\s|,|$)/i;
+const KEEP_FORMULAS = /\s*,?\s*(?:не\s+(?:трогай|трогая|заменяй|заменяя)|сохрани|сохраняя)\s+формулы(?:\s+в\s+получателе)?(?=\s|,|$)/i;
+const SOURCE_WHERE = /\s*,?\s+(?:если|где|у\s+которых)\s+в\s+(?:источнике|исходной\s+таблице)\s+(.+)$/i;
 
 const NOUN = '(?:товар[а-яё]*|значени[а-яё]+|данн[а-яё]+|остатк[а-яё]*|позици[а-яё]*|информаци[а-яё]*|цифр[а-яё]*|числ[а-яё]*|строк[а-яё]*)';
 const LEADING_NOUNS = new RegExp(`^(?:все\\s+|всю\\s+|всё\\s+)?(?:${NOUN}\\s*)+`, 'i');
@@ -168,7 +171,11 @@ const cleanPlace = (s: string) => s.replace(/\s+(?:все|всё|всю)$/i, '')
  * Фраза → перенос значений между таблицами; null — это не перенос (фразу разбирают другие правила).
  * raw — фраза с глаголом: он определяет «перенеси» (источник очищается) или «скопируй» (источник остаётся).
  */
-export function parseTransfer(raw: string, ctx: ParseContext): ParsedTransfer | null {
+export function parseTransfer(
+  raw: string,
+  ctx: ParseContext,
+  parseFilter: (text: string, headers: string[]) => SelectiveKeyOptions['sourceFilter'] | null,
+): ParsedTransfer | null {
   const m = /^(?:пожалуйста,?\s+)?([а-яё]+)\s+(.+)$/i.exec(raw.trim());
   if (!m) return null;
   const verb = m[1];
@@ -176,6 +183,9 @@ export function parseTransfer(raw: string, ctx: ParseContext): ParsedTransfer | 
   if (!moveVerb && !COPY_VERB_RE.test(verb)) return null;
   const docs = docsOf(ctx);
   const st = { body: m[2].trim() };
+  const sourceWhere = cut(st, SOURCE_WHERE)?.[1];
+  const onlyMissing = !!cut(st, ONLY_MISSING);
+  const keepFormulas = !!cut(st, KEEP_FORMULAS);
 
   let fill: 'empty' | 'all' = 'empty';
   let addMissing = false;
@@ -197,7 +207,7 @@ export function parseTransfer(raw: string, ctx: ParseContext): ParsedTransfer | 
   st.body = st.body.replace(/\s*(?:пожалуйста|плиз)\s*$/i, '').replace(/(^|\s)сюда(?:\s+же)?(?=\s|$)/gi, '$1в этот файл').trim();
 
   // «добавь строки из листа Архив» без ключа и пометок — это «дописать строки», его разбирает другое правило.
-  if (addVerb && !there && !hadEmpty && !KEY_TAIL.test(st.body) && !/недостающ|отсутствующ/i.test(raw)) return null;
+  if (addVerb && !there && !hadEmpty && !onlyMissing && !sourceWhere && !KEY_TAIL.test(st.body) && !/недостающ|отсутствующ/i.test(raw)) return null;
 
   // Ключ: хвост «по артикулу».
   let keyText: string | undefined;
@@ -314,7 +324,15 @@ export function parseTransfer(raw: string, ctx: ParseContext): ParsedTransfer | 
       }
     }
   }
-  return { from: src, to: dst, key, fromKey, columns, fill, addMissing, move, ...(skipDuplicates ? { skipDuplicates } : {}) };
+  const sourceFilter = sourceWhere ? parseFilter(sourceWhere, headersOfPlace(src, docs)) : undefined;
+  if (sourceWhere && !sourceFilter) return null;
+  return {
+    from: src, to: dst, key, fromKey, columns, fill, addMissing, move,
+    ...(skipDuplicates ? { skipDuplicates } : {}),
+    ...(onlyMissing ? { onlyMissing } : {}),
+    ...(keepFormulas ? { keepFormulas } : {}),
+    ...(sourceFilter ? { sourceFilter } : {}),
+  };
 }
 
 /**
@@ -327,7 +345,7 @@ export function findMissingPlace(raw: string, ctx: ParseContext): string | null 
   if (!m || !(MOVE_VERB.test(m[1]) || COPY_VERB_RE.test(m[1]))) return null;
   const docs = docsOf(ctx);
   const st = { body: m[2].trim() };
-  for (const re of [MISSING_THERE, ADD_ROWS, FILL_ALL, FILL_EMPTY, KEEP_IN_SOURCE, MOVE_FROM_SOURCE, SKIP_DUPLICATES]) cut(st, re);
+  for (const re of [SOURCE_WHERE, ONLY_MISSING, KEEP_FORMULAS, MISSING_THERE, ADD_ROWS, FILL_ALL, FILL_EMPTY, KEEP_IN_SOURCE, MOVE_FROM_SOURCE, SKIP_DUPLICATES]) cut(st, re);
   const key = KEY_TAIL.exec(st.body);
   const body = key ? st.body.slice(0, key.index).trim() : st.body;
   const pair = /(?:^|\s)(?:из|с|со|от)\s+(.+?)\s+(?:в|во|на|для|к)\s+(.+)$/i.exec(body);

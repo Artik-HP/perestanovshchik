@@ -21,6 +21,7 @@
 - moveRowsByCondition: `{"conditions":[{"column":"Статус","op":"eq","value":"отгружен"}],"to":{"sheet":"Отгруженные"}}`.
 - sortRows: `{"keys":[{"column":"Дата","descending":false}]}`.
 - transferBetweenFiles: `{"from":{"file":"Т1.xlsx"},"columns":["Остаток"],"key":["Артикул","Размер"]}`. Составной ключ требует совпадения всех компонентов. Если названия в источнике другие, передай fromKey массивом в том же порядке. «Пропускать повторяющиеся ключи» — skipDuplicates: true в transferBetweenFiles или transferByKey.
+- Для обеих операций: «только отсутствующие позиции» — onlyMissing: true. «С заменой, сохраняя формулы» — fill: "all", keepFormulas: true. «Если в источнике Статус равен Активен» — `"sourceFilter":{"conditions":[{"column":"Статус","op":"eq","value":"Активен"}],"join":"and"}`. Столбец фильтра ищи в источнике. Это условие можно сочетать с любым режимом записи.
 
 Примеры:
 - «сгруппируй все столбцы с ценами в конце» → moveColumns: columns — все заголовки, в которых есть слово «цена» (в порядке слева направо), target: "end".

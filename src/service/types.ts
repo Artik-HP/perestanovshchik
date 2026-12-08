@@ -3,7 +3,7 @@ import type { Rect } from '../core/address';
 import type { Choice } from '../core/errors';
 import type { MergePolicy } from '../core/ops/types';
 import type { AiBookContext } from '../core/ai-context';
-import type { ColumnSpec, KeyColumns } from '../core/key-schema';
+import type { ColumnSpec, KeyColumns, SelectiveKeyOptions } from '../core/key-schema';
 
 export type { Rect, Choice, MergePolicy, AiBookContext };
 
@@ -165,7 +165,7 @@ export type TransferResult =
   | { ok: false; confirm: { overwritten: number } };
 
 /** Перенос значений по ключу (артикулу) между листами и файлами: «из Т1 в Т9 — туда, где пусто». */
-export interface KeyTransferOptions {
+export interface KeyTransferOptions extends SelectiveKeyOptions {
   from: { docId: string; sheet: number };
   to: { docId: string; sheet: number };
   /** Столбец-ключ в получателе (название или буква); не указан — определяется по данным. */
@@ -183,6 +183,8 @@ export interface KeyTransferOptions {
   move: boolean;
   label: string;
   askOverwrite?: boolean;
+  /** Состояние двух файлов на момент подтверждаемого предпросмотра. */
+  expectedVersions?: { from: number; to: number };
 }
 
 /** Что произойдёт при переносе по ключу — для окна перед выполнением; ничего не меняет. */
@@ -210,6 +212,10 @@ export interface KeyPreview {
   duplicatesTo: number;
   skippedDuplicates: number;
   mergedTargets: number;
+  filteredRows: number;
+  existingRows: number;
+  protectedFormulas: number;
+  versions: { from: number; to: number };
   missingFormulas: boolean;
   examples: { from: string; to: string; before: string; after: string }[];
 }

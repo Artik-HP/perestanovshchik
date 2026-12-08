@@ -104,6 +104,18 @@ describe('ИИ: перенос значений между файлами', () =
     expect([JSON.stringify(income(t1)), JSON.stringify(income(t9))]).toEqual(before);
   });
 
+  it('проверяет и исполняет вариант добавления новых строк с фильтром источника', async () => {
+    await open('sales-order-t1.xlsx', [['A1', 'Чай', 100], ['N1', 'Кофе', 8], ['N2', 'Какао', 3]]);
+    const t9 = await open('sales-order-t9.xlsx', [['A1', 'Чай', 7]]);
+    mock.replies.push(toolReply([['transferBetweenFiles', {
+      from: { file: 'Т1' }, columns: ['Приход'], onlyMissing: true, key: 'Артикул',
+      sourceFilter: { conditions: [{ column: 'Приход', op: 'ge', value: 5 }], join: 'and' },
+    }]]));
+    const r = await run(t9, 'Включи новые позиции с приходом от пяти');
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    expect(income(t9).slice(1)).toEqual([7, 8]);
+  });
+
   it('вместе с другими операциями — ошибка проверки, модель присылает исправленный план из одного вызова', async () => {
     const { t9 } = await pair();
     mock.replies.push(

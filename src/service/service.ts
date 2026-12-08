@@ -501,6 +501,9 @@ export class CoreService implements CoreApi {
   private keyParts(o: KeyTransferOptions) {
     const src = this.get(o.from.docId);
     const dst = this.get(o.to.docId);
+    if (o.expectedVersions && (src.version !== o.expectedVersions.from || dst.version !== o.expectedVersions.to)) {
+      throw new OpError('transferPlanChanged');
+    }
     if (!src.wb.meta.has(o.from.sheet)) throw new OpError('sheetNotFound', { name: String(o.from.sheet) });
     if (!dst.wb.meta.has(o.to.sheet)) throw new OpError('sheetNotFound', { name: String(o.to.sheet) });
     if (src === dst && o.from.sheet === o.to.sheet) throw new OpError('keySameSheet');
@@ -509,13 +512,14 @@ export class CoreService implements CoreApi {
     const table = readSourceTable(src.wb, o.from.sheet, label);
     const opts: KeyOptions = {
       key: o.key, fromKey: o.fromKey, columns: o.columns, fill: o.fill, addMissing: o.addMissing, skipDuplicates: o.skipDuplicates,
+      sourceFilter: o.sourceFilter, onlyMissing: o.onlyMissing, keepFormulas: o.keepFormulas,
     };
     return { src, dst, table, opts, plan: planKeyTransfer(dst.wb, o.to.sheet, table, opts) };
   }
 
   async keyPreview(o: KeyTransferOptions): Promise<KeyPreviewResult> {
     try {
-      const { dst, table, plan } = this.keyParts(o);
+      const { src, dst, table, plan } = this.keyParts(o);
       const name = (headers: string[], c: number) => (headers[c] ? q(headers[c]) : colToLetters(c));
       const tHeaders = dst.wb.hasHeader(o.to.sheet) ? dst.wb.headers(o.to.sheet) : [];
       return {
@@ -539,6 +543,10 @@ export class CoreService implements CoreApi {
           duplicatesTo: plan.duplicatesTo,
           skippedDuplicates: plan.skippedDuplicates,
           mergedTargets: plan.mergedTargets,
+          filteredRows: plan.filteredRows,
+          existingRows: plan.existingRows,
+          protectedFormulas: plan.protectedFormulas,
+          versions: { from: src.version, to: dst.version },
           missingFormulas: plan.missingFormulas,
           examples: plan.writes.slice(0, 8).map((w) => {
             const numFmt = dst.wb.meta.get(o.to.sheet)?.cells.get(cellKey(w.row, w.col))?.style?.numFmt;
@@ -696,6 +704,9 @@ export class CoreService implements CoreApi {
         fill: tr.fill,
         addMissing: tr.addMissing,
         skipDuplicates: tr.skipDuplicates,
+        sourceFilter: tr.sourceFilter,
+        onlyMissing: tr.onlyMissing,
+        keepFormulas: tr.keepFormulas,
         move: tr.move,
         label,
         askOverwrite: false,
@@ -709,7 +720,11 @@ export class CoreService implements CoreApi {
   /** Выполняет (или показывает планом) перенос между файлами; by — кто его придумал: разбор команд или ИИ. */
   private runTransferOpts(d: Doc, opts: KeyTransferOptions, plan: boolean | undefined, by: 'builtin' | 'ai'): CommandResult {
     try {
-      if (plan) return { ok: false, kind: 'plan', steps: this.transferSteps(opts), calls: [], by, transfer: opts };
+      if (plan) {
+        const steps = this.transferSteps(opts);
+        const expectedVersions = { from: this.get(opts.from.docId).version, to: this.get(opts.to.docId).version };
+        return { ok: false, kind: 'plan', steps, calls: [], by, transfer: { ...opts, expectedVersions } };
+      }
       const r = this.doKeyTransfer(opts);
       if (!r.ok) return { ok: false, kind: 'error', error: 'error' in r ? r.error : { message: '' } };
       // Перенос между файлами в рецепт не записывается: внутри него данные другого файла.
@@ -761,6 +776,9 @@ export class CoreService implements CoreApi {
       fill: p.fill,
       addMissing: p.addMissing,
       skipDuplicates: p.skipDuplicates,
+      sourceFilter: p.sourceFilter,
+      onlyMissing: p.onlyMissing,
+      keepFormulas: p.keepFormulas,
       move: p.move,
       label,
       askOverwrite: false,
@@ -792,6 +810,9 @@ export class CoreService implements CoreApi {
       t('dlg.key.previewText', { count: plan.writes.length, rows: plan.rowsTouched, busy: plan.busy, replaced: plan.replaced, added: plan.added, missing: plan.missing.length }),
       ...(plan.skippedDuplicates ? [t('note.keySkippedDuplicates', { n: plan.skippedDuplicates })] : []),
       ...(plan.mergedTargets ? [t('note.keyMergedTargets', { n: plan.mergedTargets })] : []),
+      ...(plan.filteredRows ? [t('note.keyFilteredRows', { n: plan.filteredRows })] : []),
+      ...(plan.existingRows ? [t('note.keyExistingRows', { n: plan.existingRows })] : []),
+      ...(plan.protectedFormulas ? [t('note.keyProtectedFormulas', { n: plan.protectedFormulas })] : []),
       t(o.move ? 'plan.transfer.move' : 'plan.transfer.keep', { from: src.name }),
     ];
   }

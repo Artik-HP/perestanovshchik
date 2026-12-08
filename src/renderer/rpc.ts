@@ -21,13 +21,16 @@ const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: unk
 
 const unavailable = () => new CoreError({ code: 'coreUnavailable', message: t('err.coreUnavailable') });
 const portReady = new Promise<MessagePort>((resolve, reject) => {
+  let connected = false;
   const failed = () => {
+    window.clearInterval(retry);
     disconnected = true;
     const error = unavailable();
     reject(error);
     for (const job of pending.values()) job.reject(error);
     pending.clear();
   };
+  const retry = window.setInterval(() => window.api.connectCore(), 1000);
   const timer = window.setTimeout(failed, 25_000);
   window.addEventListener('message', (e) => {
     if (e.source !== window) return;
@@ -36,7 +39,13 @@ const portReady = new Promise<MessagePort>((resolve, reject) => {
       failed();
       return;
     }
-    if (e.data !== 'core-port' || !e.ports[0] || disconnected) return;
+    if (e.data !== 'core-port' || !e.ports[0]) return;
+    if (connected || disconnected) {
+      e.ports[0].close();
+      return;
+    }
+    connected = true;
+    window.clearInterval(retry);
     window.clearTimeout(timer);
     const port = e.ports[0];
     port.onmessage = (ev) => {
