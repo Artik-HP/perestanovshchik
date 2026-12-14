@@ -26,7 +26,8 @@ import type {
 import { replaceColumn, rowSpecs as parseRowSpecs } from '../core/commands';
 import { CommandBar, CommandLog, type CommandBarHandle, type LogEntry } from './commandbar';
 import { HelpDialog } from './help';
-import { destinationFields, destinationOf, FormDialog, KeyTransferDialog, type FormValues, type KeyDialogResult } from './transfer-dialogs';
+import { destinationFields, destinationOf, FormDialog, KeyTransferDialog, reportFilterOptions, type FormValues, type KeyDialogResult } from './transfer-dialogs';
+import type { ReportFilter } from '../service/types';
 import { MENU } from '../shared/commands';
 import { TipLayer } from './tips';
 import {
@@ -513,9 +514,22 @@ export function App() {
     init?: Extract<CommandResult,{kind:'workshop'}>) => {
     if (!doc) return false;
     if (purpose === 'lastReport') {
+      const v = await openForm<FormValues>((done) => (
+        <FormDialog
+          testId="last-report"
+          title={t('cmd.lastReport')}
+          text={t('recon.resultText')}
+          okLabel={t('recon.saveResult')}
+          fields={[{ id: 'filter', kind: 'choice', label: t('recon.filter'), options: reportFilterOptions() }]}
+          columns={[]}
+          headersOf={async () => []}
+          onDone={done}
+        />
+      ));
+      if (!v) return false;
       const path = await window.api.saveDialog(t('recon.resultFile'));
       if (!path) return false;
-      await core.exportKeyReport(null, path);
+      await core.exportKeyReport(null, path, v.filter as ReportFilter);
       setStatus({ text: t('recon.saved'), kind:'info' });
       return true;
     }

@@ -305,7 +305,7 @@ describe('Интерфейс', () => {
     await input.pressSequentially('отсортируй по Су');
     await page.getByRole('option', { name: 'Сумма' }).waitFor();
     await input.press('Tab');
-    expect(await input.inputValue()).toBe('отсортируй по Сумма ');
+    await until(async () => (await input.inputValue()) === 'отсортируй по Сумма ');
     await input.fill('сделай красиво');
     await input.press('Enter');
     await page.getByText(/Пример похожей команды/).first().waitFor();
@@ -787,7 +787,9 @@ describe('Интерфейс', () => {
   it('сверка без изменений, отчёт, перераспределение 20 + 3 и общая отмена', async()=>{
     for(const n of [20,3]){
       const b=new ExcelJS.Workbook();
-      b.addWorksheet('Остатки').addRows([['Артикул','Остаток','Товар'],['А019',n,'Чай']]);
+      const sheet=b.addWorksheet('Остатки');
+      sheet.addRows([['Артикул','Остаток','Товар'],['А019',n,'Чай']]);
+      if (n === 20) sheet.addRow(['Б020', 7, 'Кофе']);
       const path=join(dir,'Остатки '+n+'.xlsx');
       await b.xlsx.writeFile(path);
       await app.evaluate(({ BrowserWindow }, f) => BrowserWindow.getAllWindows()[0].webContents.send('open-path', f), path);
@@ -823,6 +825,23 @@ describe('Интерфейс', () => {
     await rule.getByLabel('Количество или уровень').fill('5');
     await dlg.getByTestId('ok').click();
     await until(async()=>(await read(1,1,1,1))[0][0]==='8');
+    for (const [filter, key] of [['success', 'А019'], ['skipped', 'Б020']]) {
+      const result = join(dir, `Перенос-${filter}.xlsx`);
+      await menu('lastReport');
+      const reportDialog = page.getByTestId('last-report');
+      await reportDialog.getByLabel('Отбор строк отчёта').selectOption(filter);
+      await app.evaluate(({dialog},filePath)=>{
+        const previous=dialog.showSaveDialog;
+        dialog.showSaveDialog=async()=>{dialog.showSaveDialog=previous;return {canceled:false,filePath};};
+      }, result);
+      await reportDialog.getByTestId('ok').click();
+      await until(async()=>readdirSync(dir).includes(`Перенос-${filter}.xlsx`));
+      const report = await new ExcelJS.Workbook().xlsx.readFile(result);
+      expect(report.worksheets[1].rowCount).toBe(2);
+      expect(report.worksheets[1].getCell('A2').value).toBe(key);
+      expect(report.worksheets[3].rowCount).toBe(filter === 'success' ? 2 : 1);
+      if (filter === 'success') expect(report.worksheets[3].getCell('I2').value).toBe(8);
+    }
     const copy=join(dir,'После пополнения.xlsx');
     await app.evaluate(({dialog},filePath)=>{
       const prev=dialog.showSaveDialog;

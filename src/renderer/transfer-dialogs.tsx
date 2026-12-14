@@ -9,6 +9,15 @@ import type { ReportFilter, KeyPreview, KeyPreviewResult, KeyTransferOptions } f
 import { conditionArgs, ConditionFields, invalidCondition, Modal, type ColumnChoice, type ConditionDraft } from './dialogs';
 import { HelpDot } from './tips';
 
+const REPORT_FILTERS: ReportFilter[] = [
+  'all', 'success', 'skipped', 'conflict', 'missing', 'different', 'price',
+  'quantity', 'same', 'protected', 'duplicate', 'blank', 'matched',
+];
+
+export function reportFilterOptions() {
+  return REPORT_FILTERS.map((value) => ({ value, label: t(`recon.filter.${value}`) }));
+}
+
 // ───────── универсальная форма ─────────
 
 export type FormField = (
@@ -606,7 +615,7 @@ function TransferSettings({
           <div className="form-row">
             <label>{t('recon.filter')}
               <select data-testid="review-filter" value={reportFilter} onChange={e => setFilter(e.target.value as ReportFilter)}>
-                {["all","success","skipped","conflict","missing","different","price","quantity","same","protected","duplicate","blank","matched"].map(f => <option value={f} key={f}>{t(`recon.filter.${f}`)}</option>)}
+                {reportFilterOptions().map(({ value, label }) => <option value={value} key={value}>{label}</option>)}
               </select>
             </label>
             <button type="button" disabled={!options || !p} data-testid="export-plan" onClick={async () => {

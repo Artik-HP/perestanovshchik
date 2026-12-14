@@ -1,6 +1,6 @@
 {
   "name": "perestanovshchik",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Перестановщик таблиц — свободное перемещение данных в Excel-файлах",
   "scripts": {
     "test": "vitest run",
