@@ -49,11 +49,11 @@ function cellContent(cell: ExcelJS.Cell, meta: CellMeta): RawCellContent {
       const f = cell.formula; // для общих формул ExcelJS возвращает уже пересчитанный текст
       return f ? `=${f}` : null;
     }
-    if ('richText' in v) return v.richText.map((p) => p.text).join('');
+    if ('richText' in v) return protectText(v.richText.map((p) => p.text).join(''));
     if ('hyperlink' in v) {
       meta.link = v.hyperlink;
       const text = typeof v.text === 'string' ? v.text : (v.text as { richText: { text: string }[] }).richText.map((p) => p.text).join('');
-      return text;
+      return protectText(text);
     }
     if ('error' in v) return v.error;
   }
@@ -122,6 +122,7 @@ export async function readXlsxFull(data: ArrayBuffer | Uint8Array): Promise<Work
     const cells: RawCellContent[][] = [];
     ws.eachRow({ includeEmpty: false }, (row, rn) => {
       const r = rn - 1;
+      if (row.hidden) (meta.hiddenRows ??= new Set()).add(r);
       if (row.height) meta.rowHeights.set(r, row.height);
       const line: RawCellContent[] = (cells[r] = []);
       row.eachCell({ includeEmpty: false }, (cell, cn) => {
@@ -268,6 +269,7 @@ export async function readXlsxFast(zip: JSZip): Promise<Workbook | null> {
       if (p) cellMeta(p.r1, p.c1).validation = JSON.parse(JSON.stringify(dv));
     }
     meta.rowHeights = s.scan.rowHeights;
+    meta.hiddenRows = s.scan.hiddenRows;
     sheetExtras(ws, meta);
     sheets.push({ name: ws.name, cells: s.scan.cells, meta });
   });
@@ -304,6 +306,7 @@ function writeSheet(ws: ExcelJS.Worksheet, wb: Workbook, id: number, m: SheetMet
     }
   }
   for (const [c, w] of m.colWidths) ws.getColumn(c + 1).width = w;
+  for (const r of m.hiddenRows ?? []) ws.getRow(r + 1).hidden = true;
   for (const [r, h] of m.rowHeights) ws.getRow(r + 1).height = h;
   for (const r of m.merges) ws.mergeCells(rectToA1(r));
   for (const cf of m.condFormats) {

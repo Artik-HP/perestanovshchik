@@ -68,7 +68,7 @@ function createWindow(): BrowserWindow {
     },
   });
   win.setMenu(buildMenu(win));
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { if (!win.isDestroyed()) win.show(); });
 
   win.webContents.on('did-finish-load', () => {
     const f = startupFile();
@@ -86,6 +86,7 @@ function createWindow(): BrowserWindow {
 
 const waitingForCore = new Set<number>();
 ipcMain.on('core:connect', async (e) => {
+  if (e.sender.isDestroyed()) return;
   const sender = e.sender.id;
   if (waitingForCore.has(sender)) return;
   waitingForCore.add(sender);
@@ -166,12 +167,18 @@ ipcMain.handle('dialog:openJson', async (e) => {
 });
 
 ipcMain.on('window:title', (e, title: string) => {
-  BrowserWindow.fromWebContents(e.sender)?.setTitle(title);
+  if (e.sender.isDestroyed()) return;
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (win && !win.isDestroyed()) win.setTitle(title);
 });
 
 ipcMain.on('menu:state', (e, state: Record<string, boolean>) => {
+  // При выходе последнее сообщение от уже закрытой вкладки может прийти после уничтожения окна.
+  if (e.sender.isDestroyed()) return;
   const win = BrowserWindow.fromWebContents(e.sender);
-  if (win) win.setMenu(buildMenu(win, state));
+  if (!win || win.isDestroyed()) return;
+  const menu = buildMenu(win,state);
+  if (!win.isDestroyed() && !e.sender.isDestroyed()) win.setMenu(menu);
 });
 
 app.whenReady().then(() => {

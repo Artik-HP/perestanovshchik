@@ -59,6 +59,17 @@ async function pair() {
 }
 
 describe('ИИ: перенос значений между файлами', () => {
+  it('при нехватке ответ остаётся локальным, модель не получает артикул и не может снизить количество',async()=>{
+    const secret='закрытый-артикул-918';
+    const a=await open('Отправитель.xlsx',[[secret,'Чай',2]]);
+    const b=await open('Приём.xlsx',[[secret,'Чай',4]]);
+    mock.replies.push(toolReply([['transferBetweenFiles',{from:{file:a.name},columns:['Приход'],key:'Артикул',stock:{mode:'fixed',amount:5}}]]));
+    const result=await run(b,'передай пять штук');
+    expect(result).toMatchObject({kind:'ai',code:'failed'});
+    expect(mock.chats).toHaveLength(1);
+    expect(income(a)[1]).toBe(2);expect(income(b)[1]).toBe(4);
+    expect(result.ok===false && 'message' in result && result.message).toContain('доступно 2');
+  });
   it('в запрос уходит структура другого файла, но не его значения; инструмент виден модели', async () => {
     const { t9 } = await pair();
     mock.replies.push(toolReply([['transferBetweenFiles', { from: { file: 'sales-order-t1.xlsx' }, columns: ['Приход'], move: true }]]));

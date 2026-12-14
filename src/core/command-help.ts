@@ -3,7 +3,7 @@
 // поэтому справка и подсказка не расходятся.
 import { t } from './i18n';
 
-export const COMMAND_HELP_GROUPS = ['columns', 'rows', 'sort', 'condition', 'ranges', 'sheets', 'keys', 'files', 'tidy', 'combined'] as const;
+export const COMMAND_HELP_GROUPS = ['columns', 'rows', 'sort', 'condition', 'ranges', 'sheets', 'keys', 'files', 'stock', 'tidy', 'combined'] as const;
 
 export interface HelpGroup {
   id: (typeof COMMAND_HELP_GROUPS)[number];

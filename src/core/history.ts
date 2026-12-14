@@ -179,6 +179,7 @@ export class History {
 
   /** Клик по пункту «Истории»: вернуть состояние сразу после пункта index (-1 — исходное). */
   undoTo(index: number): void {
+    if (!Number.isInteger(index) || index < -1) return;
     while (this.done.length > index + 1) this.undo();
     while (this.done.length < index + 1 && this.undone.length > 0) this.redo();
   }

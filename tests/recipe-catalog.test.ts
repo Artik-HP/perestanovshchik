@@ -21,7 +21,8 @@ describe('Каталог образцов', () => {
   const list = catalogRecipes();
 
   it('рецептов много, названия уникальны, основной набор — подмножество', () => {
-    expect(list.length).toBeGreaterThanOrEqual(400);
+    expect(list.length).toBeGreaterThanOrEqual(627);
+    expect(list.filter(e=>e.recipe.steps.some(s=>s.op==='redistributeStock'))).toHaveLength(72);
     const names = list.map((e) => e.recipe.name);
     expect(new Set(names.map((x) => x.toLowerCase())).size).toBe(names.length);
     const core = presetRecipes();
@@ -134,6 +135,7 @@ describe('Образцы из каталога на реальных табли�
     ];
     const rows: (string | number | null)[][] = [ids.map((i) => t(`preset.h.${i}`))];
     for (let r = 0; r < 30; r++) rows.push(ids.map((_, c) => (c % 3 === 0 ? `v${r % 4}` : r % 7 === 0 ? null : (r * (c + 1)) % 13)));
+    rows.forEach((row,i)=>{for(let n=1;n<=9;n++)row.push(i?2*n+i:t('preset.tpl.storeValue',{n}));});
     const file = await xlsx(rows);
     const s = svc();
     const refused: string[] = [];

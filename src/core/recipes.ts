@@ -7,7 +7,7 @@
 import { z } from 'zod';
 import { colToLetters } from './address';
 import type { OpCall } from './history';
-import { getOp } from './ops/registry';
+import { publicOp } from './ops/registry';
 import type { KeyColumns, SelectiveKeyOptions } from './key-schema';
 import type { Workbook } from './workbook';
 
@@ -51,6 +51,8 @@ const ON_CURRENT_SHEET = new Set([
   'moveRowsToSheet',
   'splitByCount',
   'fillDown',
+  'redistributeStock',
+  'selectiveMove',
 ]);
 
 const normName = (s: string) => s.toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim(); // i18n-ok: ё → е
@@ -109,6 +111,16 @@ export function recipeCall(wb: Workbook, call: OpCall): OpCall {
       p.to = name(p.to as string);
       if (p.conditions) p.conditions = (p.conditions as { column: string }[]).map((c) => ({ ...c, column: name(c.column) }));
       break;
+    case 'redistributeStock':
+      if (p.storeColumn) {
+        p.storeColumn = name(p.storeColumn as string);
+        p.quantity = name(p.quantity as string);
+        p.keys = (p.keys as string[]).map(name);
+      } else {
+        p.from = name(p.from as string);
+        p.targets = (p.targets as string[]).map(name);
+      }
+      break;
     case 'packColumn':
     case 'fillDown':
       if (p.columns) p.columns = (p.columns as string[]).map(name);
@@ -128,17 +140,19 @@ export function recipeCall(wb: Workbook, call: OpCall): OpCall {
     case 'transferByKey': {
       const sourceSheet = wb.sheetId(p.from as string);
       const sourceName = (ref: string) => nameOf(wb, sourceSheet, ref);
-      const key = p.key as KeyColumns | undefined;
-      if (key) {
-        // После привязки назначения источник должен сохранить прежние ссылки на свои столбцы.
-        p.fromKey ??= key;
+      const key = (p.key ?? p.fromKey) as KeyColumns | undefined;
+      const fromKey = (p.fromKey ?? p.key) as KeyColumns | undefined;
+      if (key && fromKey) {
         p.key = Array.isArray(key) ? key.map(name) : name(key);
+        p.fromKey = Array.isArray(fromKey) ? fromKey.map(sourceName) : sourceName(fromKey);
       }
+      const targetFilter = p.targetFilter as SelectiveKeyOptions['targetFilter'];
+      if (targetFilter) p.targetFilter = { ...targetFilter, conditions: targetFilter.conditions.map((c) => ({ ...c, column: name(c.column) })) };
       const filter = p.sourceFilter as SelectiveKeyOptions['sourceFilter'];
       if (filter) p.sourceFilter = { ...filter, conditions: filter.conditions.map((c) => ({ ...c, column: sourceName(c.column) })) };
       if (p.columns) {
         p.columns = (p.columns as (string | { from: string; to: string })[]).map((col) =>
-          typeof col === 'string' ? col : { ...col, to: name(col.to) },
+          typeof col === 'string' ? sourceName(col) : { from: sourceName(col.from), to: name(col.to) },
         );
       }
       break;
@@ -151,7 +165,7 @@ export function recipeCall(wb: Workbook, call: OpCall): OpCall {
 /** Шаги рецепта → вызовы для выполнения на листе sheetName. */
 export function recipeCalls(recipe: Recipe, sheetName: string): OpCall[] {
   return recipe.steps.map((s) => {
-    getOp(s.op); // неизвестная операция — понятная ошибка до выполнения
+    publicOp(s.op); // неизвестная операция — понятная ошибка до выполнения
     const params = { ...(s.params as Record<string, unknown>) };
     if (ON_CURRENT_SHEET.has(s.op) && params.sheet === undefined) params.sheet = sheetName;
     return { op: s.op, params };

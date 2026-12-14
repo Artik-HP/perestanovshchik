@@ -7,7 +7,7 @@
 //   4) откуда и куда — по маркерам «из/с/от» и «в/на/для», в любом порядке; место — лист, файл или «магазин Т1»,
 //      название файла узнаётся по любому слову из имени («Т1» → sales-order-t1-20260923.xlsx).
 import type { ParseContext, ParseDoc } from './commands';
-import type { KeyColumns, SelectiveKeyOptions } from './key-schema';
+import type { KeyFill, KeyColumns, SelectiveKeyOptions } from './key-schema';
 import { fold, norm, splitList, stemPhrase, unquote } from './words';
 
 export interface Place {
@@ -22,7 +22,7 @@ export interface ParsedTransfer extends SelectiveKeyOptions {
   key?: KeyColumns;
   fromKey?: KeyColumns;
   columns?: string[];
-  fill: 'empty' | 'all';
+  fill: KeyFill;
   addMissing: boolean;
   skipDuplicates?: boolean;
   move: boolean;
@@ -82,6 +82,8 @@ function findDoc(text: string, docs: ParseDoc[]): ParseDoc | null {
 function sheetIn(d: ParseDoc, text: string): string | null {
   const exact = d.sheets.find((s) => norm(s.name) === norm(text));
   if (exact) return exact.name;
+  const similar = d.sheets.filter(s => fold(s.name) === fold(text));
+  if (similar.length === 1) return similar[0].name;
   const byStem = d.sheets.filter((s) => stemPhrase(s.name) === stemPhrase(text));
   return byStem.length === 1 ? byStem[0].name : null;
 }
@@ -132,6 +134,7 @@ const LETTER = /^[a-z]{1,3}$/i;
 
 // ───────── слова-пометки ─────────
 
+const NUMERIC_FILL = /\s*,?\s+(?:в\s+пустые\s+(?:ячейки\s+)?(?:и|или)\s+нул(?:и|евые(?:\s+ячейки)?)|(?:только\s+)?если\s+(?:число|значение|остаток|цена)\s+(?:в\s+источнике\s+)?(больше|выше|меньше|ниже))(?=\s|,|$)/i;
 const FILL_ALL = /\s*,?\s*(?:с\s+заменой|замен(?:яя|ив|ить)(?:\s+(?:занятые|имеющиеся|старые))?|перезаписыва[а-яё]*|перезапис[а-яё]*|поверх(?:\s+(?:имеющихся|занятых|старых))?|затирая|не\s+жалея\s+занятых)(?=\s|,|$)/i;
 const FILL_EMPTY =
   /\s*,?\s*(?:только\s+)?(?:туда,?\s*(?:где|куда)\s+(?:пусто|пуст[а-яё]+(?:\s+(?:ячейк[а-яё]*|мест[а-яё]*|клетк[а-яё]*|поля|строки))?|нет\s+(?:значени[йя]|данных|цифр|ничего)|не\s+заполнен[а-яё]*|ничего\s+нет|ещё\s+нет\s+(?:значени[йя]|данных))|в\s+пустые(?:\s+(?:ячейки|клетки|места))?|вместо\s+пустых(?:\s+ячеек)?|на\s+место\s+пустых(?:\s+ячеек)?|(?:где|если)\s+(?:там\s+)?пусто|не\s+трогая\s+(?:занятые|заполненные)(?:\s+ячейки)?|не\s+затирая(?:\s+(?:занятые|заполненные|имеющиеся))?|(?:пустые|незаполненные)\s+ячейки)(?=\s|,|$)/i;
@@ -187,7 +190,7 @@ export function parseTransfer(
   const onlyMissing = !!cut(st, ONLY_MISSING);
   const keepFormulas = !!cut(st, KEEP_FORMULAS);
 
-  let fill: 'empty' | 'all' = 'empty';
+  let fill: KeyFill = 'empty';
   let addMissing = false;
   let move = moveVerb;
   const addVerb = ADD_VERB.test(verb);
@@ -199,7 +202,16 @@ export function parseTransfer(
     if (there[1]) st.body += ` в ${there[1]}`;
   }
   if (cut(st, ADD_ROWS)) addMissing = true;
-  if (cut(st, FILL_ALL)) fill = 'all';
+  const numeric = cut(st, NUMERIC_FILL);
+  if (numeric) {
+    const comparison = numeric[1]?.toLowerCase();
+    if (!comparison) fill = 'emptyOrZero';
+    else fill = comparison === 'больше' || comparison === 'выше' ? 'higher' : 'lower';
+  }
+  if (cut(st, FILL_ALL)) {
+    if (numeric) return null;
+    fill = 'all';
+  }
   const hadEmpty = !!cut(st, FILL_EMPTY);
   if (cut(st, KEEP_IN_SOURCE)) move = false;
   if (cut(st, MOVE_FROM_SOURCE)) move = true;
@@ -345,7 +357,7 @@ export function findMissingPlace(raw: string, ctx: ParseContext): string | null 
   if (!m || !(MOVE_VERB.test(m[1]) || COPY_VERB_RE.test(m[1]))) return null;
   const docs = docsOf(ctx);
   const st = { body: m[2].trim() };
-  for (const re of [SOURCE_WHERE, ONLY_MISSING, KEEP_FORMULAS, MISSING_THERE, ADD_ROWS, FILL_ALL, FILL_EMPTY, KEEP_IN_SOURCE, MOVE_FROM_SOURCE, SKIP_DUPLICATES]) cut(st, re);
+  for (const re of [SOURCE_WHERE, ONLY_MISSING, KEEP_FORMULAS, NUMERIC_FILL, MISSING_THERE, ADD_ROWS, FILL_ALL, FILL_EMPTY, KEEP_IN_SOURCE, MOVE_FROM_SOURCE, SKIP_DUPLICATES]) cut(st, re);
   const key = KEY_TAIL.exec(st.body);
   const body = key ? st.body.slice(0, key.index).trim() : st.body;
   const pair = /(?:^|\s)(?:из|с|со|от)\s+(.+?)\s+(?:в|во|на|для|к)\s+(.+)$/i.exec(body);

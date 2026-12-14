@@ -356,6 +356,11 @@ button:focus-visible {
   overflow-y: auto;
 }
 .context-menu {
+  box-sizing: border-box;
+  max-height: calc(100dvh - 8px);
+  max-width: calc(100vw - 8px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   position: fixed;
   z-index: 200;
   background: var(--ui-panel);
@@ -788,6 +793,15 @@ button:focus-visible {
 }
 
 /* Окно «Перенести значения по ключу»: предпросмотр результата и вложенные галочки */
+.form-dialog[data-testid='key-transfer'] > .buttons {
+  position: sticky;
+  bottom: -18px;
+  padding: 10px 0;
+  background: var(--ui-panel);
+  border-top: 1px solid var(--ui-border);
+}
+.form-dialog[data-testid='key-transfer'] :is(button, input, select) { scroll-margin-block: 60px; }
+.form-dialog[data-testid='key-transfer'] select { max-width: min(390px, 58vw); }
 .form-dialog[data-testid='key-transfer'] {
   box-sizing: border-box;
   max-height: calc(100dvh - 24px);
@@ -972,6 +986,9 @@ button:focus-visible {
   flex: 1;
 }
 
+.review-table {width:100%;border-collapse:collapse;text-align:left;overflow-wrap:anywhere}
+.review-table th,.review-table td {padding:5px;border-bottom:1px solid currentColor;vertical-align:top}
+.review-table tr:hover {background:rgba(90,150,210,.13)}
 .key-preview-examples {
   width: 100%;
   margin-top: 6px;

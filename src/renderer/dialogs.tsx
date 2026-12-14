@@ -278,7 +278,7 @@ export function RowOrderDialog({ columns, onDone }: { columns: ColumnChoice[]; o
 // ───────── Переместить по условию ─────────
 
 export type ConditionDraft = { column: string; op: CondOp; value: string };
-const needsValue = (op: CondOp) => op !== 'empty' && op !== 'notEmpty';
+const needsValue = (op: CondOp) => !['empty','notEmpty','number','text','formula','error','duplicate','unique'].includes(op);
 export const conditionArgs = (conditions: ConditionDraft[]): Condition[] =>
   conditions.map((c) => ({ ...c, value: needsValue(c.op) ? c.value : undefined }));
 export const invalidCondition = (c: ConditionDraft): boolean =>

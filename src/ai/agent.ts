@@ -239,6 +239,11 @@ export async function runAgent(d: AgentDeps): Promise<AgentOutcome> {
       p.calls = withActiveSheet(p.calls, d.tools, d.context.activeSheet);
       const c = await d.check(p.calls);
       if (c.ok) return { kind: 'calls', calls: p.calls, steps: c.steps, ...usage };
+      // Не передаём наружу артикул или доступное количество из ошибки и не предлагаем
+      // модели обходить ограничения остатка, меняя количество либо тип операции.
+      if (c.error.code?.startsWith('stock') || c.error.code==='manualSimilarity' || c.error.code==='chooseName') {
+        return {kind:'failed',message:c.error.message,...usage};
+      }
       if (c.error.code && ASK_CODES.has(c.error.code) && c.error.options?.length) return { kind: 'ask', calls: p.calls, error: c.error, ...usage };
       failed = c.index;
       error = c.error.message;

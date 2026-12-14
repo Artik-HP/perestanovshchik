@@ -87,11 +87,14 @@ const DATE_RU = /^(\d{2})\.(\d{2})\.(\d{4})$/;
 export function convertValue(s: string, delimiter: string): { value: RawCellContent; date?: boolean } {
   const v = s.trim();
   if (v === '') return { value: null };
+  if (/^(?:0\d+|\d{16,})$/.test(v)) return { value: "'" + v };
   if (NUM_RU.test(v)) return { value: Number(v.replace(/[  ]/g, '').replace(',', '.')) };
   if (delimiter !== ',' && NUM_DOT.test(v)) return { value: Number(v) };
   const m = DATE_RU.exec(v);
   if (m) {
     const ms = Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+    const date = new Date(ms);
+    if (date.getUTCFullYear() !== Number(m[3]) || date.getUTCMonth() + 1 !== Number(m[2]) || date.getUTCDate() !== Number(m[1])) return { value: "'" + v };
     if (!Number.isNaN(ms)) return { value: (ms - Date.UTC(1899, 11, 30)) / 86_400_000, date: true };
   }
   // Текст, начинающийся с «=», в CSV — не формула.

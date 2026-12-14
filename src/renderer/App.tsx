@@ -402,7 +402,7 @@ export function App() {
           if (r.ok) {
             for (const d of r.docs) updateDoc(d);
             if (sel2) setSel(sel2);
-            const note = recordingRef.current ? ` · ${t('status.transferNotRecorded')}` : '';
+            const note = recordingRef.current && !r.report.recipe.length ? ` · ${t('status.transferNotRecorded')}` : '';
             setStatus({ text: reportText(r.report) + note, kind: 'info' });
             return true;
           }
@@ -442,11 +442,13 @@ export function App() {
     async (o: Omit<KeyTransferOptions, 'askOverwrite'>) => {
       if (busy) return false;
       let askOverwrite = !skipOverwriteAsk.current;
+      const requestId=crypto.randomUUID();
       setBusy(true);
       try {
         for (;;) {
-          const r = await core.keyTransfer({ ...o, askOverwrite });
+          const r = await core.keyTransfer({ ...o, askOverwrite, requestId });
           if (r.ok) {
+            if (o.from.docId === o.to.docId) recordSteps(r.report);
             for (const d of r.docs) updateDoc(d);
             const note = recordingRef.current ? ` · ${t('status.transferNotRecorded')}` : '';
             setStatus({ text: reportText(r.report) + note, kind: 'info' });
@@ -489,14 +491,55 @@ export function App() {
    * Команда из строки команд (или рецепт). Выполняется сразу; спрашиваем только при настоящей
    * неоднозначности столбца — один вопрос с вариантами — и, если включено, показываем план.
    */
+  const chooseCells = useCallback(async (numeric=false) => {
+    if (!doc || !layout) return false;
+    const options = (ids:string[]) => ids.map(value=>({value,label:t(`select.${value}`)}));
+    const v = await openForm<FormValues>(done=><FormDialog testId="selective" title={t('cmd.selective')}
+      text={t('select.text')} okLabel={t('dlg.key.ok')} columns={columnChoices(layout)}
+      headersOf={async()=>layout.headers}
+      fields={[
+        {id:'kind',kind:'choice',label:t('select.kind'),options:options(['filled','number','textOnly','date','formula','result','style','blankStyle','all']),initial:numeric?'number':'filled'},
+        {id:'destination',kind:'choice',label:t('select.destination'),options:options(['address','row','column','cell','cycle'])},
+        {id:'to',kind:'text',label:t('select.to'),optional:true,placeholder:'F10'},
+        {id:'visible',kind:'check',label:t('select.visible')},
+        {id:'keepStyle',kind:'check',label:t('select.keepStyle'),initial:numeric}
+      ]} onDone={done}/>);
+    if(!v) return false;
+    const ranges=sel.ranges.map(r=>rangeRef(sheetName,clampRect(r,Math.max(layout.rows,1),Math.max(layout.cols,1))));
+    return run({label:t('cmd.selective'),calls:[{op:'selectiveMove',params:{...v,kind:v.kind==='textOnly'?'text':v.kind,ranges,sheet:sheetName,to:v.to||undefined}}]});
+  },[doc,layout,sel,sheetName,run,openForm]);
+
+  const workshop = useCallback(async (purpose: 'transferByKey' | 'stock' | 'reconcile' | 'lastReport',
+    init?: Extract<CommandResult,{kind:'workshop'}>) => {
+    if (!doc) return false;
+    if (purpose === 'lastReport') {
+      const path = await window.api.saveDialog(t('recon.resultFile'));
+      if (!path) return false;
+      await core.exportKeyReport(null, path);
+      setStatus({ text: t('recon.saved'), kind:'info' });
+      return true;
+    }
+    const options = await openForm<KeyDialogResult>(done => (
+      <KeyTransferDialog docs={docs} purpose={init?.preset?.stock?'stock':purpose} preset={init?.preset}
+        current={init?.to ?? {docId:doc.docId, sheet:sheetId}} initialFrom={init?.from} initialFilter={init?.filter}
+        headersOf={async (id,sheet) => {
+          const l = await core.layout(id, sheet);
+          return Array.from({ length:l.cols }, (_,c) => l.hasHeader ? l.headers[c] ?? '' : '');
+        }}
+        preview={o => core.keyPreview({...o, label:''})} onDone={done}/>
+    ));
+    if (!options) return purpose === 'reconcile';
+    return runKeyTransfer({...options, label:t(purpose === 'stock' ? 'op.stock.title' : 'op.transferByKey.title')});
+  }, [doc,docs,sheetId,openForm,runKeyTransfer]);
+
   const runCommand = useCallback(
     async (text: string, first?: () => Promise<CommandResult>): Promise<boolean> => {
       if (!doc || busy) return false;
       const d = doc;
       let by: CommandBy = first ? 'recipe' : 'builtin';
       let usage: AiUsage | undefined;
-      const addLog = (e: Omit<LogEntry, 'id' | 'time' | 'docId' | 'by' | 'text'>) =>
-        setLog((l) => [{ ...e, id: ++logSeq.current, time: new Date().toISOString(), docId: d.docId, by, text, ai: usage }, ...l].slice(0, 200));
+      const addLog = (e: Omit<LogEntry, 'id' | 'time' | 'docId' | 'by' | 'text'> & {docId?:string}) =>
+        setLog((l) => [{ ...e, id: ++logSeq.current, time: new Date().toISOString(), docId: e.docId ?? d.docId, by, text, ai: usage }, ...l].slice(0, 200));
       const exec = async (calls: OpCallDTO[]): Promise<CommandResult> => {
         const r = await core.execute(d.docId, { label: text, calls, mergePolicy: 'expand', askOverwrite: false });
         if (r.ok) return { ok: true, report: r.report, doc: r.doc, by, ai: usage };
@@ -505,7 +548,11 @@ export function App() {
       setBusy(true);
       try {
         const selection = sel.ranges.at(-1);
-        let r = first ? await first() : await core.command(d.docId, { sheet: sheetId, text, plan: settings.showPlan, selection });
+        let r = first ? await first() : await core.command(d.docId, { sheet: sheetId, text, plan: settings.showPlan, selection, requestId:crypto.randomUUID() });
+        if (!r.ok && r.kind === 'workshop') {
+          if (r.action === 'selective') return await chooseCells(true);
+          return await workshop(r.action, r);
+        }
         // Встроенный разборщик не понял команду (или понял, но такого столбца нет и похожих тоже),
         // ИИ включён — команда сразу уходит ИИ: он сопоставит «Количества» с «Кол-во».
         let hint = '';
@@ -544,7 +591,7 @@ export function App() {
               // План переноса между файлами: выполняется тем же путём, что и сама команда.
               const tr = await core.keyTransfer({ ...r.transfer, askOverwrite: false });
               r = tr.ok
-                ? { ok: true, report: { ...tr.report, recipe: [] }, doc: tr.docs.find((x) => x.docId === d.docId) ?? doc!, docs: tr.docs.filter((x) => x.docId !== d.docId), by }
+                ? { ok: true, report: tr.report, doc: tr.docs[0], docs: tr.docs.slice(1), by }
                 : { ok: false, kind: 'error', error: 'error' in tr ? tr.error : { message: '' } };
             } else r = await exec(r.calls);
             continue;
@@ -570,11 +617,12 @@ export function App() {
         if (r.ok) {
           by = r.by;
           updateDoc(r.doc);
+          if(r.doc.docId!==d.docId) setActiveId(r.doc.docId);
           for (const other of r.docs ?? []) updateDoc(other);
           recordSteps(r.report);
-          const h = await core.history(d.docId);
+          const h = await core.history(r.doc.docId);
           addLog({
-            ok: true,
+            ok: true, docId:r.doc.docId,
             steps: r.report.steps,
             notes: r.report.notes,
             histIndex: h.items.length - h.undone - 1,
@@ -594,7 +642,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [doc, busy, sheetId, sel, settings.showPlan, ai, ask, updateDoc, recordSteps, showError],
+    [chooseCells, setActiveId, workshop, doc, busy, sheetId, sel, settings.showPlan, ai, ask, updateDoc, recordSteps, showError],
   );
 
   /** Сохранить рецепт: спросить название и записать. */
@@ -846,6 +894,10 @@ export function App() {
       moveRowsToSheet: has && (layout?.rows ?? 0) > 1,
       splitByCount: has && (layout?.rows ?? 0) > 1,
       fillDown: has && (layout?.rows ?? 0) > 1,
+      selective: has,
+      lastReport: has,
+      stock: has && (doc!.sheets.length > 1 || docs.length > 1),
+      reconcile: has && (doc!.sheets.length > 1 || docs.length > 1),
       transferByKey: has && (doc!.sheets.length > 1 || docs.length > 1),
       moveValues: has && (layout?.cols ?? 0) > 1,
       moveByList: has && doc!.sheets.length > 1,
@@ -1252,19 +1304,12 @@ export function App() {
           });
           return;
         }
+        case 'selective': await chooseCells(); return;
+        case 'reconcile':
+        case 'lastReport':
+        case 'stock':
         case 'transferByKey': {
-          if (!doc) return;
-          const r = await openForm<KeyDialogResult>((done) => (
-            <KeyTransferDialog
-              docs={docs.map((d) => ({ docId: d.docId, name: d.name, sheets: d.sheets.map((x) => ({ id: x.id, name: x.name })) }))}
-              current={{ docId: doc.docId, sheet: sheetId }}
-              headersOf={headersOfSheet}
-              preview={(o) => core.keyPreview({ ...o, label: '' })}
-              onDone={done}
-            />
-          ));
-          if (!r) return;
-          await runKeyTransfer({ ...r, label: t('op.transferByKey.title') });
+          try { await workshop(cmd); } catch(e) { showError(e); }
           return;
         }
         case 'moveValues': {
@@ -1554,7 +1599,7 @@ export function App() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [enabled, layout, doc, docs, panes, pane, activeId, sheetId, sheetName, sel, mark, hist, otherDoc, otherPane, otherSheet, recording, settings, openPath, save, saveAs, closeDoc, run, runTransfer, openForm, applyUndo, updateDoc, saveRecipeAs, ask, showError, runKeyTransfer, showRecovery],
+    [enabled, layout, doc, docs, panes, pane, activeId, sheetId, sheetName, sel, mark, hist, otherDoc, otherPane, otherSheet, recording, settings, openPath, save, saveAs, closeDoc, run, runTransfer, openForm, applyUndo, updateDoc, saveRecipeAs, ask, showError, runKeyTransfer, chooseCells, workshop, showRecovery],
   );
 
   const commandRef = useRef(command);
@@ -1668,6 +1713,9 @@ export function App() {
     { cmd: 'toStart' },
     { cmd: 'toEnd' },
     { cmd: 'swap', disabled: !enabled.swap },
+    { cmd: 'selective', disabled: !enabled.selective },
+    { cmd: 'reconcile', disabled: !enabled.reconcile },
+    { cmd: 'stock', disabled: !enabled.stock },
     ...(panes.length > 1
       ? (['-', { cmd: 'sendToOther', disabled: !enabled.sendToOther }, { cmd: 'copyToOther', disabled: !enabled.copyToOther }] as (MenuItem | '-')[])
       : []),

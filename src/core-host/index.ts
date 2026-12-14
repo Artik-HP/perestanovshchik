@@ -5,7 +5,7 @@ import type { CoreApi } from '../service/types';
 
 const methods = new Set<string>([
   'open', 'close', 'doc', 'layout', 'viewport', 'cellInfo', 'stats', 'execute', 'undo', 'redo', 'undoTo',
-  'transfer', 'keyTransfer', 'keyPreview', 'conditionToNewFile', 'command', 'completions', 'listRecipes',
+  'transfer', 'keyTransfer', 'keyPreview', 'exportKeyReport', 'conditionToNewFile', 'command', 'completions', 'listRecipes',
   'saveRecipe', 'deleteRecipe', 'aiContext', 'aiTools', 'checkCalls', 'aiTransfer', 'runRecipe',
   'exportRecipes', 'importRecipes', 'addPresetRecipes', 'history', 'suggestSavePath', 'save',
   'checkpoint', 'recoveryList', 'restoreRecovery',

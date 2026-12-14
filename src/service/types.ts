@@ -166,6 +166,7 @@ export type TransferResult =
 
 /** Перенос значений по ключу (артикулу) между листами и файлами: «из Т1 в Т9 — туда, где пусто». */
 export interface KeyTransferOptions extends SelectiveKeyOptions {
+  requestId?: string;
   from: { docId: string; sheet: number };
   to: { docId: string; sheet: number };
   /** Столбец-ключ в получателе (название или буква); не указан — определяется по данным. */
@@ -174,8 +175,7 @@ export interface KeyTransferOptions extends SelectiveKeyOptions {
   fromKey?: KeyColumns;
   /** Что переносить; не указано — все столбцы с совпадающими названиями. */
   columns?: ColumnSpec[];
-  /** empty — только в пустые ячейки; all — заменять и занятые. */
-  fill: 'empty' | 'all';
+  fill: import('../core/key-schema').KeyFill;
   /** Добавить в конец получателя строки, которых там нет. */
   addMissing: boolean;
   skipDuplicates?: boolean;
@@ -183,12 +183,17 @@ export interface KeyTransferOptions extends SelectiveKeyOptions {
   move: boolean;
   label: string;
   askOverwrite?: boolean;
+  reportFilter?: ReportFilter;
   /** Состояние двух файлов на момент подтверждаемого предпросмотра. */
   expectedVersions?: { from: number; to: number };
 }
 
 /** Что произойдёт при переносе по ключу — для окна перед выполнением; ничего не меняет. */
+export type ReportFilter = 'all' | 'success' | 'skipped' | 'conflict' | 'missing' | 'different' | 'price' | 'quantity' | 'same' | 'protected' | 'duplicate' | 'blank' | 'matched';
+export interface ReviewLine { key: string; product: string; result: string; differences: string; details: string }
 export interface KeyPreview {
+  review: ReviewLine[];
+  reviewCount: number;
   /** Сколько значений будет записано и в скольких строках. */
   count: number;
   rows: number;
@@ -215,6 +220,7 @@ export interface KeyPreview {
   filteredRows: number;
   existingRows: number;
   protectedFormulas: number;
+  skippedComparison: number;
   versions: { from: number; to: number };
   missingFormulas: boolean;
   examples: { from: string; to: string; before: string; after: string }[];
@@ -224,7 +230,7 @@ export type KeyPreviewResult = { ok: true; preview: KeyPreview } | { ok: false; 
 export interface ConditionToNewFile {
   docId: string;
   sheet: number;
-  conditions: { column: string; op: 'eq' | 'ne' | 'gt' | 'lt' | 'ge' | 'le' | 'contains' | 'notContains' | 'startsWith' | 'endsWith' | 'empty' | 'notEmpty'; value?: string | number }[];
+  conditions: { column: string; op: import('../shared/conditions').CondOp; value?: string | number }[];
   join: 'and' | 'or';
   label: string;
 }
@@ -245,6 +251,7 @@ export interface RecipeDTO {
 }
 
 export interface CommandOptions {
+  requestId?: string;
   /** Лист, на котором стоит пользователь. */
   sheet: number;
   text: string;
@@ -264,6 +271,7 @@ export interface AiUsage {
 }
 
 export type CommandResult =
+  | { ok: false; kind: 'workshop'; action: 'reconcile' | 'lastReport' | 'transferByKey' | 'selective'; from?: KeyTransferOptions['from']; to?: KeyTransferOptions['to']; filter?: ReportFilter; preset?: Partial<KeyTransferOptions> }
   | { ok: true; report: ReportDTO; doc: DocInfo; /** Другие файлы, которые тоже изменились (перенос между файлами). */ docs?: DocInfo[]; by: CommandBy; ai?: AiUsage }
   /** Встроенный разборщик не понял команду. */
   | { ok: false; kind: 'unknown'; message: string; example: string }
@@ -306,6 +314,7 @@ export interface CoreApi {
   keyTransfer(opts: KeyTransferOptions): Promise<TransferResult>;
   /** Предпросмотр переноса по ключу: что будет перенесено, пропущено и не найдено. */
   keyPreview(opts: KeyTransferOptions): Promise<KeyPreviewResult>;
+  exportKeyReport(opts: KeyTransferOptions | null, path: string, filter?: ReportFilter): Promise<void>;
   /** «Переместить по условию» → «В новый файл»: создаёт файл и переносит в него строки. */
   conditionToNewFile(opts: ConditionToNewFile): Promise<TransferResult>;
   /** Команда обычными словами — встроенный разборщик (ИИ — этап 5). */

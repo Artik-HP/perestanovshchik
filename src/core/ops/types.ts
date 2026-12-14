@@ -7,6 +7,8 @@ export type MergePolicy = 'ask' | 'expand' | 'unmerge';
 export interface OpContext {
   /** Ручные действия — 'ask' (диалог), команды и ИИ — 'expand'. */
   mergePolicy: MergePolicy;
+  /** Только для одиночного шага сервиса, в пределах одного синхронного вызова. */
+  preparedKeyPlan?: import('./keys').KeyPlan;
 }
 
 export interface OpResult {

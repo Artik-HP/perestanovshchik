@@ -10,6 +10,7 @@
 import { colToLetters, lettersToCol, parseSheetRange, quoteSheet, rectToA1 } from './address';
 import type { OpCall } from './history';
 import type { CondOp, Condition } from './condition-schema';
+import { shopAction } from './shop-commands';
 import { parseTransfer, type ParsedTransfer } from './free-transfer';
 import { norm, splitList, stem, stemPhrase, unquote } from './words';
 
@@ -134,6 +135,14 @@ const foldOrEqual = (s: string) =>
   s.replace(/\s+больше\s+или\s+равн[а-яё]*\s+/ig, ' ≥ ').replace(/\s+меньше\s+или\s+равн[а-яё]*\s+/ig, ' ≤ ');
 
 function condition(s: string, ctx: ParseContext): { column: string; op: CondOp; value?: string } | null {
+  const advanced=/^(.+?)\s+(является числом|число|текст|формула|ошибка|дубликат|уникально|между|в списке|не в списке|по маске|по шаблону|в периоде|равно столбцу|не равно столбцу)(?:\s+(.+))?$/i.exec(s);
+  if(advanced){
+    const map:Record<string,CondOp>={'является числом':'number',число:'number',текст:'text',формула:'formula',ошибка:'error',дубликат:'duplicate',уникально:'unique',
+      между:'between','в списке':'inList','не в списке':'notInList','по маске':'mask','по шаблону':'regex','в периоде':'period','равно столбцу':'sameColumn','не равно столбцу':'differentColumn'};
+    const op=map[norm(advanced[2])];
+    const input=unquote(advanced[3]??'');
+    return {column:columnRef(advanced[1],ctx),op,value:op==='between'||op==='period'?input.replace('..',';'):op==='inList'||op==='notInList'?input.replace(/,\s*/g,';'):input||undefined};
+  }
   const m = OP_RE.exec(s);
   if (!m || m.index === 0) return null;
   const column = columnRef(s.slice(0, m.index), ctx);
@@ -664,6 +673,12 @@ function untangle(text: string): string {
   return s.replace(FILLER_TAIL, '').trim();
 }
 
+/** Оба вида локальных команд используются и сервисом, и при проверке встроенной справки. */
+export function parseLocal(text:string,ctx:ParseContext){
+  const action=shopAction(text,ctx);
+  return action ? {kind:'shop' as const,action} : parseCommand(text,ctx);
+}
+
 export function parseCommand(text: string, ctx: ParseContext): ParseResult {
   // Шаблоны не зависят от регистра, а названия (новый лист «Архив», значение условия) сохраняют
   // написание пользователя.
@@ -692,7 +707,7 @@ export function parseCommand(text: string, ctx: ParseContext): ParseResult {
       if (tr.onlyMissing) p.onlyMissing = true;
       if (tr.keepFormulas) p.keepFormulas = true;
       if (tr.columns) p.columns = tr.columns;
-      if (tr.fill === 'all') p.fill = 'all';
+      if (tr.fill !== 'empty') p.fill = tr.fill;
       if (tr.addMissing) p.addMissing = true;
       if (tr.move) p.move = true;
       calls.push({ op: 'transferByKey', params: p });

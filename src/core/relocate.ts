@@ -125,15 +125,15 @@ export function relocate(wb: Workbook, spec: RelocateSpec): { overwritten: numbe
     if (s.meta) m.cells.set(cellKey(s.to.row, s.to.col), s.meta);
     else m.cells.delete(cellKey(s.to.row, s.to.col));
   }
-  for (const { sheet } of spec.sources) {
-    const m = wb.metaW(sheet);
-    const keep: Rect[] = [];
-    for (const r of m.merges) {
+  const originals = new Map(spec.sources.map(({ sheet }) => [sheet, wb.meta.get(sheet)!.merges]));
+  for (const sheet of originals.keys()) wb.metaW(sheet).merges = [];
+  for (const [sheet, ranges] of originals) {
+    for (const r of ranges) {
       const mv = movedRect(sheet, r);
-      if (!mv) keep.push(r);
+      if (!mv) wb.metaW(sheet).merges.push(r);
       else wb.metaW(mv.sheet).merges.push(mv.rect);
     }
-    m.merges = keep;
+
   }
   return { overwritten };
 }

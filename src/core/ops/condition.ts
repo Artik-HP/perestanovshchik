@@ -1,4 +1,5 @@
 // «Переместить по условию»: строки, где …, — на другой лист, в начало или в конец таблицы.
+import { compilePattern } from '../criteria';
 import { z } from 'zod';
 import type { CellValue } from 'hyperformula';
 import { cellKey } from '../address';
@@ -31,6 +32,17 @@ export function matchCondition(cell: CellValue, op: CondOp, value: string | numb
   const empty = cell === null || cell === undefined || cell === '';
   if (op === 'empty') return empty;
   if (op === 'notEmpty') return !empty; // ошибка формулы (#ДЕЛ/0!) — тоже «не пусто»
+  if (op==='number') return typeof cell==='number';
+  if (op==='text') return typeof cell==='string'&&!empty;
+  if (op==='error') return !!cell&&typeof cell==='object';
+  if(op==='inList'||op==='notInList') return !empty && (String(value??'').split(';').map(asText).includes(asText(cell)) === (op==='inList'));
+  if (op==='between'||op==='period') {
+    const limits=String(value??'').split(';').map(asNumber);
+    const [lo,hi]=limits, n=asNumber(cell);
+    if(limits.length!==2||lo===null||hi===null||lo>hi) throw new OpError('badBounds');
+    return n!==null && n>=lo && (op==='period' ? n<hi+1 : n<=hi);
+  }
+  if (op==='mask'||op==='regex') return !empty&&compilePattern(String(value??''),op==='mask')(String(cell));
   if (empty) return op === 'ne' || op === 'notContains' ? !isBlankValue(value) : op === 'eq' && isBlankValue(value);
 
   const a = asNumber(cell);
@@ -79,18 +91,52 @@ function asNumber(v: unknown): number | null {
   const s = v.trim().replace(/[\s  ]/g, '');
   if (/^-?\d+([.,]\d+)?$/.test(s)) return Number(s.replace(',', '.'));
   const d = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(s);
-  if (d) return (Date.UTC(+d[3], +d[2] - 1, +d[1]) - Date.UTC(1899, 11, 30)) / 86_400_000;
+  if (d) {
+    const date=new Date(Date.UTC(+d[3], +d[2]-1, +d[1]));
+    if(date.getUTCFullYear()!==+d[3]||date.getUTCMonth()!==+d[2]-1||date.getUTCDate()!==+d[1])return null;
+    return (date.getTime()-Date.UTC(1899,11,30))/86_400_000;
+  }
   return null;
+}
+
+// Единый предикат для строк книги и снимков открытых таблиц. Счётчики и шаблон строятся один раз.
+export function criterion(c:Condition, first:number, end:number, resolve:(h:string)=>number,
+  read:(r:number,col:number)=>CellValue, formula:(r:number,col:number)=>boolean, error?:(r:number,col:number)=>boolean) {
+  const col=resolve(c.column);
+  if (c.op==='formula') return (row:number)=>formula(row,col);
+  if (c.op==='error'&&error) return (row:number)=>error(row,col);
+  if (c.op==='duplicate'||c.op==='unique') {
+    const counts=new Map<string,number>();
+    for(let r=first;r<end;r++){
+      const key=asText(read(r,col));
+      if(key)counts.set(key,(counts.get(key)??0)+1);
+    }
+    return (r:number)=>{
+      const n=counts.get(asText(read(r,col)))??0;
+      return c.op==='duplicate'?n>1:n===1;
+    };
+  }
+  if(c.op==='sameColumn'||c.op==='differentColumn') {
+    const other=resolve(String(c.value??''));
+    return (row:number)=>(asText(read(row,col))===asText(read(row,other)))===(c.op==='sameColumn');
+  }
+  if(c.op==='mask'||c.op==='regex'){
+    const test=compilePattern(String(c.value??''),c.op==='mask');
+    return (row:number)=>{const v=read(row,col);return v!==null&&v!==''&&test(String(v));};
+  }
+  if(c.op==='between'||c.op==='period') matchCondition(null,c.op,c.value);
+  return (row:number)=>matchCondition(read(row,col),c.op,c.value);
 }
 
 /** Строки (с нуля, без строки заголовков), удовлетворяющие условиям. */
 export function matchedRows(wb: Workbook, sheet: number, conditions: Condition[], join: 'and' | 'or'): number[] {
   const first = wb.hasHeader(sheet) ? 1 : 0;
   const { rows } = wb.size(sheet);
-  const conds = conditions.map((c) => ({ ...c, col: wb.resolveColumn(sheet, c.column) }));
+  const conds = conditions.map(c=>criterion(c,first,rows,h=>wb.resolveColumn(sheet,h),
+    (r,col)=>wb.value(sheet,r,col),(r,col)=>!!wb.hf.getCellFormula({sheet,row:r,col})));
   const out: number[] = [];
   for (let r = first; r < rows; r++) {
-    const hits = conds.map((c) => matchCondition(wb.value(sheet, r, c.col), c.op, c.value));
+    const hits = conds.map(test=>test(r));
     if (join === 'or' ? hits.some(Boolean) : hits.every(Boolean)) out.push(r);
   }
   return out;

@@ -1,5 +1,7 @@
 // Каталог операций — единственная точка входа для всех способов управления.
 // Новая операция добавляется в список ниже и сразу доступна меню, командам, рецептам и ИИ.
+import { selectiveMove } from './selective';
+import { redistributeStock, debitStock } from './stock';
 import { z } from 'zod';
 import { OpError } from '../errors';
 import { moveColumns, moveRows, reorderColumns, reverseRows, sortRows } from './axis';
@@ -36,19 +38,28 @@ export const OPERATIONS: Operation[] = [
   moveRowsToSheet,
   splitByCount,
   fillDown,
+  redistributeStock,
+  selectiveMove,
 ] as Operation[];
 
 /**
  * Внутренние операции: их вызывает только сервис (перенос между файлами). В меню, встроенных
  * командах и у ИИ их нет — снаружи перенос между файлами виден как действие «Два файла рядом».
  */
-export const INTERNAL_OPERATIONS: Operation[] = [pasteClip, cutBlock, importByKey, clearCells] as Operation[];
+export const INTERNAL_OPERATIONS: Operation[] = [pasteClip, cutBlock, importByKey, clearCells, debitStock] as Operation[];
 
 const byName = new Map([...OPERATIONS, ...INTERNAL_OPERATIONS].map((o) => [o.name, o]));
 
 export function getOp(name: string): Operation {
   const op = byName.get(name);
   if (!op) throw new OpError('unknownOperation', { name });
+  return op;
+}
+
+/** Для команд, рецептов и вызовов из окна доступны только публичные операции. */
+export function publicOp(name: string): Operation {
+  const op = getOp(name);
+  if (!OPERATIONS.includes(op)) throw new OpError('unknownOperation', { name });
   return op;
 }
 

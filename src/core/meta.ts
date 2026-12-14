@@ -21,6 +21,7 @@ export interface SheetMeta {
   cells: Map<string, CellMeta>;
   colWidths: Map<number, number>;
   rowHeights: Map<number, number>;
+  hiddenRows?: Set<number>;
   merges: Rect[];
   validations: RectItem[];
   condFormats: RectItem[];
@@ -92,6 +93,7 @@ export function remapAxis(m: SheetMeta, axis: Axis, f: (i: number) => number | n
   }
   m.cells = cells;
 
+  if (axis === 'row' && m.hiddenRows) m.hiddenRows = new Set([...m.hiddenRows].map(f).filter((n): n is number => n !== null));
   const sizes = axis === 'row' ? m.rowHeights : m.colWidths;
   const nextSizes = new Map<number, number>();
   for (const [i, v] of sizes) {

@@ -5,18 +5,21 @@
 // Устройство: planKeyTransfer ничего не меняет, а только считает, что и куда переносится; applyKeyPlan
 // записывает результат. Так одно и то же ядро обслуживает операцию внутри файла (transferByKey),
 // перенос между файлами (importByKey + clearCells, их вызывает сервис), предпросмотр и «Что будет».
+import { distribute, writeBalances, stockValue, type BalanceCell } from './stock';
 import { z } from 'zod';
 import type { CellValue } from 'hyperformula';
 import { cellKey, colToLetters } from '../address';
 import { OpError } from '../errors';
 import { q, t } from '../i18n';
-import { keySelectiveFields, zColumnSpec, zKeyColumns, type ColumnSpec, type KeyColumns, type SelectiveKeyOptions } from '../key-schema';
+import { zKeyFill, type KeyFill, keySelectiveFields, zColumnSpec, zKeyColumns, type ColumnSpec, type KeyColumns, type SelectiveKeyOptions } from '../key-schema';
 import { resolveColumnIn, isEmptyContent, type Workbook } from '../workbook';
 import { remapAxis } from '../meta';
 import { protectText } from '../text';
 import { checkNoRowMerges } from './axis';
 import { zColumn, zSheet } from './common';
-import { matchCondition, moveMatchedRows } from './condition';
+import { fuzzyKeys } from '../similarity';
+import { compileLogic } from '../criteria';
+import { criterion, moveMatchedRows } from './condition';
 import { defineOp } from './types';
 
 export type Scalar = string | number | boolean;
@@ -34,6 +37,9 @@ export interface SourceTable {
   fmts: (string | null)[][];
   /** Номер строки листа (с нуля) для каждой строки данных — чтобы очистить источник. */
   rowIds: number[];
+  formulaCells?: number[];
+  errorCells?: number[];
+  protectedCells?: number[];
 }
 
 export const zSourceTable = z.object({
@@ -42,6 +48,8 @@ export const zSourceTable = z.object({
   cols: z.number().int().min(0),
   rows: z.array(z.array(z.union([z.string(), z.number(), z.boolean(), z.null()]))),
   fmts: z.array(z.array(z.string().nullable())),
+  formulaCells:z.array(z.number()).optional(), errorCells:z.array(z.number()).optional(),
+  protectedCells: z.array(z.number()).optional(),
   rowIds: z.array(z.number().int().min(0)),
 });
 
@@ -51,7 +59,7 @@ function scalar(v: CellValue | undefined): Scalar | null {
   return v;
 }
 
-export function readSourceTable(wb: Workbook, sheet: number, label: string): SourceTable {
+export function readSourceTable(wb: Workbook, sheet: number, label: string, stock = false, formulas = true): SourceTable {
   const header = wb.hasHeader(sheet);
   const first = header ? 1 : 0;
   const { rows, cols } = wb.size(sheet);
@@ -61,8 +69,15 @@ export function readSourceTable(wb: Workbook, sheet: number, label: string): Sou
     const vals: (Scalar | null)[] = [];
     const fmts: (string | null)[] = [];
     for (let c = 0; c < cols; c++) {
-      vals.push(scalar(wb.value(sheet, r, c)));
-      const f = meta.cells.get(cellKey(r, c))?.style?.numFmt;
+      if (stock) {
+        try { stockValue(wb, sheet, r, c); }
+        catch { (out.protectedCells ??= []).push(r * 16384 + c); }
+      }
+      const cell=wb.value(sheet,r,c);
+      if (cell && typeof cell==='object') (out.errorCells??=[]).push(r*16384+c);
+      if (formulas && wb.hf.getCellFormula({sheet,row:r,col:c})) (out.formulaCells??=[]).push(r*16384+c);
+      vals.push(scalar(cell));
+      const f = meta.cells.size ? meta.cells.get(cellKey(r, c))?.style?.numFmt : undefined;
       fmts.push(typeof f === 'string' ? f : null);
     }
     out.rows.push(vals);
@@ -85,7 +100,7 @@ export interface KeyOptions extends SelectiveKeyOptions {
   key?: KeyColumns;
   fromKey?: KeyColumns;
   columns?: ColumnSpec[];
-  fill: 'empty' | 'all';
+  fill: KeyFill;
   addMissing: boolean;
   skipDuplicates?: boolean;
 }
@@ -101,6 +116,7 @@ export interface KeyWrite {
 
 export interface KeyPlan {
   writes: KeyWrite[];
+  debits: BalanceCell[];
   /** Строк получателя, в которые что-то записано. */
   rowsTouched: number;
   /** Сколько строк источника нашло пару по ключу. */
@@ -125,6 +141,7 @@ export interface KeyPlan {
   filteredRows: number;
   existingRows: number;
   protectedFormulas: number;
+  skippedComparison: number;
   /** Пустые столбцы с формулами в новых строках. */
   missingFormulas: boolean;
   /** Пары столбцов (источник → получатель). */
@@ -132,7 +149,17 @@ export interface KeyPlan {
 }
 
 /** Название для сравнения заголовков: тот же вид, что у ключей. */
-const headerKey = normKey;
+function headerKey(value:unknown) {
+  const s=normKey(value);
+  // Сближаем только известные синонимы заголовков. Сами значения идентификаторов не меняем.
+  for(const [canonical, list] of Object.entries({
+    stock:['остаток','остатки','залишок','залишки'],qty:['количество','кількість'],price:['цена','ціна'], // i18n-ok: словарь заголовков
+    color:['цвет','колір'],size:['размер','розмір'],brand:['марка','бренд'],supplier:['поставщик','постачальник'], // i18n-ok: словарь заголовков
+    product:['название','назва','наименование','найменування','товар'],category:['категория','категорія'], // i18n-ok: словарь заголовков
+    article:['артикул','артикул товару','артикул товара'],barcode:['штрих-код','штрихкод'] // i18n-ok: словарь заголовков
+  })) if(list.includes(s)) return canonical;
+  return s;
+}
 
 /** Подбирает пары столбцов «источник → получатель». */
 function columnPairs(twb: Workbook, tsheet: number, src: SourceTable, o: KeyOptions, sourceKeys: number[], targetKeys: number[]): { s: number; t: number }[] {
@@ -239,13 +266,21 @@ function missingRowsKey(wb: Workbook, sheet: number, src: SourceTable) {
   return candidates.length === 1 ? candidates[0] : null;
 }
 
-export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable, o: KeyOptions): KeyPlan {
+/** Подробности собираются только при выгрузке сверки. Обычный перенос обходится без списка строк отчёта. */
+export type RowDecision = 'filtered' | 'targetFiltered' | 'blank' | 'existing' | 'duplicate' | 'missing' | 'added' | 'matched';
+export type SkipReason = 'merged' | 'busy' | 'formula' | 'comparison' | 'equal' | 'empty';
+export interface Reconciliation {
+  source: { key: string; product: string; differences: string[]; row: number; target?: number; decision: RowDecision; writes: number; skipped: Partial<Record<SkipReason, number>> }[];
+  targetOnly: { key: string; row: number }[];
+}
+
+export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable, o: KeyOptions, audit?: Reconciliation): KeyPlan {
   const first = twb.hasHeader(tsheet) ? 1 : 0;
   const { rows: tRows, cols: tCols } = twb.size(tsheet);
   let targetKeys: number[];
   let sourceKeys: number[];
   if (!o.key && !o.fromKey) {
-    const byHeader = o.onlyMissing ? missingRowsKey(twb, tsheet, src) : null;
+    const byHeader = missingRowsKey(twb, tsheet, src);
     const { tKey, sKey } = byHeader ?? detectKeys(twb, tsheet, src);
     targetKeys = [tKey];
     sourceKeys = [sKey];
@@ -268,16 +303,48 @@ export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable,
       throw new OpError('keyRepeatedPart');
     }
   }
+  if (o.stock && !o.key && !o.fromKey) {
+    const known = missingRowsKey(twb, tsheet, src);
+    if (!known) throw new OpError('stockFields');
+    targetKeys = [known.tKey];
+    sourceKeys = [known.sKey];
+  }
+  if (o.stock && !o.columns?.length) throw new OpError('stockFields');
   const pairs = columnPairs(twb, tsheet, src, o, sourceKeys, targetKeys);
-  const conditionColumns = o.sourceFilter?.conditions.map((condition) => {
-    const column = resolveColumnIn(src.headers, condition.column);
-    if (column >= src.cols) throw new OpError('columnNotFound', { name: condition.column });
-    return { ...condition, index: column };
-  }) ?? [];
+  if (o.stock && (pairs.length !== 1 || o.addMissing || o.onlyMissing)) throw new OpError('stockFields');
+  const protectedCells = new Set(src.protectedCells);
+  const targetHeaders = twb.hasHeader(tsheet) ? twb.headers(tsheet) : [];
+  const product = src.headers.findIndex((h) => /^(товар|название|наименование|назва|найменування|product)$/i.test(h.trim())); // i18n-ok
+  if (o.stock) {
+    const variants = [/^(размер|розмір|size)$/i, /^(цвет|колір|color)$/i]; // i18n-ok
+    for (const pattern of variants) {
+      const s = src.headers.findIndex((h) => pattern.test(h.trim()));
+      const d = targetHeaders.findIndex((h) => pattern.test(h.trim()));
+      if (s < 0 && d < 0) continue;
+      if (s < 0 || d < 0 || sourceKeys.indexOf(s) !== targetKeys.indexOf(d)) throw new OpError('stockFields');
+      if (!sourceKeys.includes(s)) {
+        sourceKeys.push(s);
+        targetKeys.push(d);
+      }
+    }
+    if (sourceKeys.includes(pairs[0].s) || targetKeys.includes(pairs[0].t)) throw new OpError('stockFields');
+  }
+  const unit = /^(ед\.?\s*изм\.?|единица( измерения)?|од\.?\s*вим\.?|одиниця|unit)$/i; // i18n-ok
+  const sourceUnit = src.headers.findIndex((s) => unit.test(s.trim()));
+  const targetUnit = targetHeaders.findIndex((s) => unit.test(s.trim()));
+  const formulas=new Set(src.formulaCells), errors=new Set(src.errorCells);
+  const targetConditions = o.targetFilter?.conditions.map(c=>criterion(c,first,tRows,h=>twb.resolveColumn(tsheet,h),
+    (r,col)=>r<0?null:twb.value(tsheet,r,col),(r,col)=>r>=0&&!!twb.hf.getCellFormula({sheet:tsheet,row:r,col})))??[];
+  const conditionColumns = o.sourceFilter?.conditions.map(c=>criterion(c,0,src.rows.length,h=>{
+    const column = resolveColumnIn(src.headers,h);
+    if(column>=src.cols)throw new OpError('columnNotFound',{name:h});
+    return column;
+  },(r,col)=>src.rows[r][col],(r,col)=>formulas.has(src.rowIds[r]*16384+col),(r,col)=>errors.has(src.rowIds[r]*16384+col)))??[];
+  const logic=o.logic?compileLogic(o.logic,targetConditions.length+conditionColumns.length):null;
   const plan: KeyPlan = {
-    writes: [], rowsTouched: 0, matched: 0, busy: 0, replaced: 0, missing: [], added: 0,
+    writes: [], debits: [], rowsTouched: 0, matched: 0, busy: 0, replaced: 0, missing: [], added: 0,
     targetKeys, sourceKeys, pairs, blankKeys: 0, duplicatesFrom: 0, duplicatesTo: 0,
-    skippedDuplicates: 0, mergedTargets: 0, filteredRows: 0, existingRows: 0, protectedFormulas: 0, missingFormulas: false,
+    skippedDuplicates: 0, mergedTargets: 0, filteredRows: 0, existingRows: 0, protectedFormulas: 0, skippedComparison: 0, missingFormulas: false,
   };
 
   const index = new Map<string, number[]>();
@@ -291,8 +358,13 @@ export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable,
     } else index.set(k, [r]);
   }
 
+  const matchNames = o.similarity!==undefined;
+  if(matchNames && (!Number.isInteger(o.similarity)||o.similarity!<60||o.similarity!>100))throw new OpError('nameKey');
+  const nameField=/^(товар|назва|название|найменування|наименование|product|name)$/i;
+  if(matchNames&&(o.stock||sourceKeys.length!==1||!nameField.test(src.headers[sourceKeys[0]]?.trim())||!nameField.test(targetHeaders[targetKeys[0]]?.trim())))throw new OpError('nameKey');
+  const nameIndex=matchNames?fuzzyKeys(index,src.rows.map(r=>normKey(r[sourceKeys[0]])),o.similarity!,o.chosen):new Map<string,string>();
   const sourceCounts = new Map<string, number>();
-  if (o.skipDuplicates) for (const row of src.rows) {
+  if (o.skipDuplicates || o.stock || audit || matchNames) for (const row of src.rows) {
     const key = rowKey(sourceKeys.map((col) => row[col]));
     if (key) sourceCounts.set(key, (sourceCounts.get(key) ?? 0) + 1);
   }
@@ -305,33 +377,58 @@ export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable,
   src.rows.forEach((srow, i) => {
     const keyValues = sourceKeys.map((col) => srow[col]);
     const k = rowKey(keyValues);
+    const before = plan.writes.length;
+    const differences: string[] = [];
+    const skipped: Partial<Record<SkipReason, number>> = {};
+    const skip = (reason: SkipReason) => {
+      if (audit) skipped[reason] = (skipped[reason] ?? 0) + 1;
+    };
+    const record = (decision: RowDecision, target?: number) => {
+      audit?.source.push({
+        key: keyValues.join(' / '), product: String(srow[product] ?? ''), differences, row: src.rowIds[i], target, decision,
+        writes: plan.writes.length - before, skipped,
+      });
+    };
     const occ = k ? seen.get(k) ?? 0 : 0;
     // Условия отбирают строки для записи. Номера повторов определяются всей исходной таблицей.
     if (k) seen.set(k, occ + 1);
     if (occ > 0) plan.duplicatesFrom++;
-    const matches = (c: (typeof conditionColumns)[number]) => matchCondition(srow[c.index], c.op, c.value);
-    if (conditionColumns.length && !(o.sourceFilter?.join === 'or' ? conditionColumns.some(matches) : conditionColumns.every(matches))) {
+    const matches = (test:(row:number)=>boolean)=>test(i);
+    if (!logic && conditionColumns.length && !(o.sourceFilter?.join === 'or' ? conditionColumns.some(matches) : conditionColumns.every(matches))) {
       plan.filteredRows++;
+      record('filtered');
       return;
     }
     if (!k) {
       plan.blankKeys++;
+      record('blank');
       return;
     }
     // Одинаковые ключи сопоставляются по порядку появления: первая с первой, вторая со второй.
-    const candidates = index.get(k);
+    const matchedKey=nameIndex.get(k)??k;
+    const candidates = index.get(matchedKey);
     if (o.onlyMissing && candidates?.length) {
       plan.existingRows++;
+      record('existing', candidates[occ]);
       return;
     }
-    if (o.skipDuplicates && ((sourceCounts.get(k) ?? 0) > 1 || (candidates?.length ?? 0) > 1)) {
+    if ((o.skipDuplicates || o.stock || matchNames) && ((sourceCounts.get(k) ?? 0) > 1 || (candidates?.length ?? 0) > 1)) {
       plan.skippedDuplicates++;
+      record('duplicate');
       return;
     }
     const target = candidates?.[occ];
     const rowId = src.rowIds[i];
+    const matchesTarget = (test:(row:number)=>boolean)=>test(target??-1);
+    if (logic ? !logic([...conditionColumns.map(matches),...targetConditions.map(matchesTarget)]) :
+        targetConditions.length && !(o.targetFilter?.join === 'or' ? targetConditions.some(matchesTarget) : targetConditions.every(matchesTarget))) {
+      plan.filteredRows++;
+      record('targetFiltered', target);
+      return;
+    }
     if (target === undefined) {
       if (!o.addMissing && !o.onlyMissing) {
+        record('missing');
         if (!missingSeen.has(k)) {
           missingSeen.add(k);
           plan.missing.push(keyValues.map((v) => String(v).trim()).join(' / '));
@@ -360,33 +457,90 @@ export function planKeyTransfer(twb: Workbook, tsheet: number, src: SourceTable,
         const v = srow[p.s];
         if (v !== null) plan.writes.push({ row, col: p.t, value: v, fmt: src.fmts[i][p.s], from: { row: rowId, col: p.s } });
       }
+      record('added', row);
       return;
     }
     plan.matched++;
+    if (audit) for (const pair of pairs) {
+      const current = scalar(twb.value(tsheet, target, pair.t));
+      if (current !== srow[pair.s]) differences.push(targetHeaders[pair.t] || colToLetters(pair.t));
+    }
+    if (o.stock) {
+      const { s, t } = pairs[0];
+      const article = keyValues.join(' / ');
+      if (protectedCells.has(rowId * 16384 + s)) throw new OpError('stockProtected', { row: rowId + 1 });
+      if (sourceUnit !== -1 || targetUnit !== -1) {
+        const fromUnit = normKey(srow[sourceUnit]);
+        if (!fromUnit || targetUnit === -1 || fromUnit !== normKey(twb.value(tsheet, target, targetUnit))) {
+          throw new OpError('stockUnits', { key: article });
+        }
+      }
+      const delta = distribute(srow[s], stockValue(twb, tsheet, target, t), o.stock, article);
+      if (delta.amount) {
+        plan.writes.push({ row: target, col: t, value: delta.received, fmt: src.fmts[i][s], from: { row: rowId, col: s } });
+        plan.debits.push({ row: rowId, col: s, value: delta.after });
+        touched.add(target);
+      } else {
+        skip('comparison');
+        plan.skippedComparison++;
+      }
+      record('matched', target);
+      return;
+    }
     for (const p of pairs) {
       const v = srow[p.s];
-      if (v === null) continue;
+      if (v === null) {
+        skip('empty');
+        continue;
+      }
       if (merges.some((m) => target >= m.r1 && target <= m.r2 && p.t >= m.c1 && p.t <= m.c2 && (target !== m.r1 || p.t !== m.c1))) {
         plan.mergedTargets++;
+        skip('merged');
         continue;
       }
       const cur = twb.raw(tsheet, target, p.t);
       const busy = !isEmptyContent(cur);
       if (busy && o.fill === 'empty') {
         plan.busy++;
+        if(typeof cur==='string' && cur.startsWith('='))skip('formula');
+        else skip('busy');
         continue;
       }
-      if (o.keepFormulas && typeof cur === 'string' && cur.startsWith('=')) {
+      if ((o.keepFormulas || o.fill !== 'all') && typeof cur === 'string' && cur.startsWith('=')) {
         plan.protectedFormulas++;
+        skip('formula');
         continue;
       }
       const replacement = typeof v === 'string' ? protectText(v) : v;
-      if (busy && cur === replacement) continue;
+      if (busy && cur === replacement) {
+        skip('equal');
+        continue;
+      }
+      // Сравниваем только числовые ячейки. Строки «007» и «0» могут быть кодами товара.
+      const compare = o.fill === 'higher' || o.fill === 'lower';
+      const failsComparison = compare && (typeof v !== 'number' ||
+        (busy && (typeof cur !== 'number' || (o.fill === 'higher' ? v <= cur : v >= cur))));
+      if (failsComparison || (o.fill === 'emptyOrZero' && busy && cur !== 0)) {
+        plan.skippedComparison++;
+        skip('comparison');
+        continue;
+      }
       if (busy) plan.replaced++;
       touched.add(target);
       plan.writes.push({ row: target, col: p.t, value: v, fmt: src.fmts[i][p.s], from: { row: rowId, col: p.s } });
     }
+    record('matched', target);
   });
+  if (audit) {
+    for (const [a,b] of nameIndex) if(seen.has(a))seen.set(b,seen.get(a)!);
+    for (const [key, rows] of index) {
+      for (let i = seen.get(key) ?? 0; i < rows.length; i++) {
+        const row = rows[i];
+        audit.targetOnly.push({ row, key: targetKeys.map((c) => twb.value(tsheet, row, c)).join(' / ') });
+      }
+    }
+    audit.targetOnly.sort((a, b) => a.row - b.row);
+  }
   plan.rowsTouched = touched.size;
   plan.missingFormulas = plan.added > 0 && hasFormulas(twb, tsheet, plan);
   return plan;
@@ -414,10 +568,10 @@ export function applyKeyPlan(wb: Workbook, sheet: number, plan: KeyPlan): void {
     }
   });
   // Даты и деньги не должны превратиться в голые числа: формат берётся из источника, если у ячейки своего нет.
-  const withFmt = plan.writes.filter((w) => w.fmt);
-  if (withFmt.length === 0) return;
+  if (!plan.writes.some((w) => w.fmt)) return;
   const m = wb.metaW(sheet);
-  for (const w of withFmt) {
+  for (const w of plan.writes) {
+    if (!w.fmt) continue;
     const key = cellKey(w.row, w.col);
     const cur = m.cells.get(key) ?? {};
     if (cur.style?.numFmt) continue;
@@ -435,12 +589,14 @@ function keyReport(wb: Workbook, tsheet: number, plan: KeyPlan, from: string, mo
   if (plan.mergedTargets > 0) notes.push(t('note.keyMergedTargets', { n: plan.mergedTargets }));
   if (plan.filteredRows > 0) notes.push(t('note.keyFilteredRows', { n: plan.filteredRows }));
   if (plan.existingRows > 0) notes.push(t('note.keyExistingRows', { n: plan.existingRows }));
+  if (plan.skippedComparison > 0) notes.push(t('note.keySkippedComparison', { n: plan.skippedComparison }));
   if (plan.protectedFormulas > 0) notes.push(t('note.keyProtectedFormulas', { n: plan.protectedFormulas }));
   if (plan.added > 0) notes.push(t('note.added', { n: plan.added }));
   if (plan.missing.length > 0) {
     const list = plan.missing.slice(0, 5).join(', ') + (plan.missing.length > 5 ? ', …' : '');
     notes.push(t('note.missing', { to, n: plan.missing.length, list }));
   }
+  if (plan.debits.length) notes.push(t('stock.done', { n: plan.debits.length }));
   if (moved > 0) notes.push(t('note.moved', { from, n: moved }));
   if (plan.missingFormulas) notes.push(t('note.addedFormulas'));
   const description =
@@ -469,7 +625,7 @@ const keyFields = {
   key: zKeyColumns.optional().describe(t('schema.keyColAuto')),
   fromKey: zKeyColumns.optional().describe(t('schema.transferFromKey')),
   columns: z.array(zColumnSpec).optional().describe(t('schema.keyColumns')),
-  fill: z.enum(['empty', 'all']).default('empty').describe(t('schema.keyFill')),
+  fill: zKeyFill,
   addMissing: z.boolean().default(false).describe(t('schema.addMissing')),
   skipDuplicates: z.boolean().default(false).describe(t('schema.skipKeyDuplicates')),
   ...keySelectiveFields,
@@ -489,20 +645,20 @@ export const transferByKey = defineOp({
     const to = wb.sheetId(p.sheet);
     const from = wb.sheetId(p.from);
     if (to === from) throw new OpError('keySameSheet');
-    const src = readSourceTable(wb, from, q(wb.sheetName(from)));
-    planKeyTransfer(wb, to, src, p); // ошибки столбцов — до выполнения
+    // Полный план с проверкой столбцов строится в apply до первой записи.
   },
-  apply(wb, p) {
+  apply(wb, p, ctx) {
     const to = wb.sheetId(p.sheet);
     const from = wb.sheetId(p.from);
-    const src = readSourceTable(wb, from, q(wb.sheetName(from)));
-    const plan = planKeyTransfer(wb, to, src, p);
+    const label=q(wb.sheetName(from));
+    const plan = ctx.preparedKeyPlan ?? planKeyTransfer(wb, to, readSourceTable(wb,from,label,!!p.stock), p);
     applyKeyPlan(wb, to, plan);
     let moved = 0;
-    if (p.move && plan.writes.length > 0) {
+    if (p.stock) writeBalances(wb, from, plan.debits);
+    else if (p.move && plan.writes.length > 0) {
       moved = clearSourceCells(wb, from, movedKeyCells(plan));
     }
-    return keyReport(wb, to, plan, src.label, moved);
+    return keyReport(wb, to, plan, label, moved);
   },
 });
 
@@ -526,11 +682,11 @@ export const importByKey = defineOp({
   description: t('op.transferByKey.desc'),
   schema: z.object({ sheet: zSheet, table: zSourceTable, ...keyFields }),
   check(wb, p) {
-    planKeyTransfer(wb, wb.sheetId(p.sheet), p.table, p);
+    wb.sheetId(p.sheet);
   },
-  apply(wb, p) {
+  apply(wb, p, ctx) {
     const to = wb.sheetId(p.sheet);
-    const plan = planKeyTransfer(wb, to, p.table, p);
+    const plan = ctx.preparedKeyPlan ?? planKeyTransfer(wb, to, p.table, p);
     applyKeyPlan(wb, to, plan);
     return keyReport(wb, to, plan, p.table.label, 0);
   },

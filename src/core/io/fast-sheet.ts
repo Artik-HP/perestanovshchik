@@ -20,6 +20,7 @@ export interface ScannedSheet {
   /** Номер стиля (атрибут s) по ключу r * 16384 + c; ячейки без стиля не попадают. */
   styles: Map<number, number>;
   rowHeights: Map<number, number>;
+  hiddenRows: Set<number>;
   /** Ячейки, перечисленные в keep, — с исходным XML. */
   kept: ScannedCell[];
   maxRow: number;
@@ -86,18 +87,23 @@ export function scanSheet(
     if (close < 0) return null;
     dataEnd = close + '</sheetData>'.length;
   }
-  const res: ScannedSheet = { cells: [], styles: new Map(), rowHeights: new Map(), kept: [], maxRow: -1, dataStart, dataEnd };
+  const res: ScannedSheet = { cells: [], styles: new Map(), rowHeights: new Map(), hiddenRows: new Set(), kept: [], maxRow: -1, dataStart, dataEnd };
   if (selfClosed) return res;
 
   const data = xml.slice(xml.indexOf('>', dataStart) + 1, dataEnd - '</sheetData>'.length);
   const masters = new Map<string, { f: string; row: number; col: number }>();
   const rowRe = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g;
   const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+  // Плотные выгрузки без стилей. Читаем простые ячейки одним проходом, а при первом
+  // сложном элементе передаём остаток строки общему разборщику без потери атрибутов.
+  const plain = /<c r="([A-Z]{1,3})\d+"(?: t="(s|str|n|b)")?><v>([^<]*)<\/v><\/c>/y;
   let nextRow = 0;
   for (const rm of data.matchAll(rowRe)) {
     const rAttr = attr(rm[1], 'r');
     const r = rAttr ? parseInt(rAttr, 10) - 1 : nextRow;
+    if (!Number.isInteger(r) || r<0 || r>=1048576) return null;
     nextRow = r + 1;
+    if (/^(1|true)$/.test(attr(rm[1], 'hidden') ?? '')) res.hiddenRows.add(r);
     const ht = attr(rm[1], 'ht');
     if (ht !== undefined) res.rowHeights.set(r, parseFloat(ht));
     if (r > res.maxRow) res.maxRow = r;
@@ -105,7 +111,29 @@ export function scanSheet(
     if (!body) continue;
     const line: RawCellContent[] = (res.cells[r] = []);
     let nextCol = 0;
-    for (const cm of body.matchAll(cellRe)) {
+    let start=0;
+    if(!keep.size){
+      plain.lastIndex=0;
+      for(let m=plain.exec(body);m;m=plain.exec(body)){
+        let col=0;
+        for(let i=0;i<m[1].length;i++)col=26*col+m[1].charCodeAt(i)-64;
+        if(col>16384)return null;
+        const v=m[3], type=m[2];
+        if(type==='s'){
+          const text=shared[parseInt(v,10)];
+          line[col-1]=text===undefined?null:toText(text);
+        } else if(type==='str')line[col-1]=toText(unescapeXml(v));
+        else if(type==='b')line[col-1]=v==='1'||v==='true';
+        else {
+          const n=Number(v);
+          line[col-1]=Number.isNaN(n)?toText(unescapeXml(v)):n;
+        }
+        nextCol=col;
+        start=plain.lastIndex;
+      }
+    }
+    if(start===body.length)continue;
+    for (const cm of body.slice(start).matchAll(cellRe)) {
       const a = cm[1];
       const ref = attr(a, 'r');
       let c: number;

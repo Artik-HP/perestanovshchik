@@ -125,7 +125,7 @@ export function ContextMenu({
   useEffect(() => {
     const el = ref.current!;
     const r = el.getBoundingClientRect();
-    setPos({ x: Math.min(x, window.innerWidth - r.width - 4), y: Math.min(y, window.innerHeight - r.height - 4) });
+    setPos({ x: Math.max(4,Math.min(x, window.innerWidth - r.width - 4)), y: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) });
     el.querySelector('button')?.focus();
     const close = (e: MouseEvent) => !el.contains(e.target as Node) && onClose();
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && onClose();

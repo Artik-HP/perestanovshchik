@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { colToLetters, lettersToCol } from '../core/address';
 import { t } from '../core/i18n';
-import type { KeyPreview, KeyPreviewResult, KeyTransferOptions } from '../service/types';
+import { core } from './rpc';
+import type { Stock } from '../core/stock-schema';
+import type { ReportFilter, KeyPreview, KeyPreviewResult, KeyTransferOptions } from '../service/types';
 import { conditionArgs, ConditionFields, invalidCondition, Modal, type ColumnChoice, type ConditionDraft } from './dialogs';
 import { HelpDot } from './tips';
 
@@ -205,13 +207,23 @@ const norm = (s: string) => s.trim().toLowerCase().replace(/ё/g, 'е').replace(
 /** Ссылка на столбец по номеру: строго буква, чтобы не спутать с одинаковыми заголовками. */
 const ref = (i: number) => `#${colToLetters(i)}`;
 
-export function KeyTransferDialog({
+export function KeyTransferDialog(props: Parameters<typeof TransferSettings>[0]) {
+  const [target, setTarget]=useState(props.current);
+  return <TransferSettings {...props} current={target} onTarget={setTarget} key={target.docId+':'+target.sheet}/>;
+}
+
+function TransferSettings({
   docs,
-  current,
+  current, purpose, initialFrom, initialFilter, onTarget, preset,
   headersOf,
   preview,
   onDone,
 }: {
+  onTarget?:(target:KeyDialogResult['to'])=>void;
+  preset?:Partial<KeyTransferOptions>;
+  purpose?: 'stock' | 'reconcile' | 'transferByKey';
+  initialFrom?: KeyDialogResult['from'];
+  initialFilter?: ReportFilter;
   docs: KeyDialogDoc[];
   /** Куда переносится: текущий лист текущего файла. */
   current: { docId: string; sheet: number };
@@ -219,6 +231,7 @@ export function KeyTransferDialog({
   preview: (o: KeyDialogResult) => Promise<KeyPreviewResult>;
   onDone: (r: KeyDialogResult | null) => void;
 }) {
+  const targets=docs.flatMap(d=>d.sheets.map(s=>({docId:d.docId,sheet:s.id,label:t('dlg.key.fileSheet',{doc:d.name,sheet:s.name})})));
   const cur = docs.find((d) => d.docId === current.docId)!;
   const curSheet = cur.sheets.find((s) => s.id === current.sheet)!;
   const sources = useMemo<Source[]>(
@@ -231,7 +244,20 @@ export function KeyTransferDialog({
     [docs, current.docId, current.sheet],
   );
 
-  const [src, setSrc] = useState(0);
+  const [src, setSrc] = useState(Math.max(0, sources.findIndex(s => s.docId === initialFrom?.docId && s.sheet === initialFrom.sheet)));
+  const isStock = purpose === 'stock';
+  const compare = purpose === 'reconcile';
+  const [reportFilter, setFilter] = useState<ReportFilter>(initialFilter ?? 'all');
+  const [notice, setNotice] = useState('');
+  const [targetConditions, setTargetConditions] = useState<ConditionDraft[]>([]);
+  const [approx,setApprox]=useState(false);
+  const [threshold,setThreshold]=useState(85);
+  const [chosen,setChosen]=useState<{source:string;target:string}[]>([]);
+  const [logic,setLogic]=useState(preset?.logic??'');
+  const [targetJoin, setTargetJoin] = useState<'and' | 'or'>('and');
+  const [stock, setStock] = useState<Stock>(preset?.stock ?? { mode: 'fixed', amount: 1, reserve: 0, precision: 0 });
+  const [qtyFrom, setQtyFrom] = useState('');
+  const [qtyTo, setQtyTo] = useState('');
   const [toHeaders, setToHeaders] = useState<string[]>([]);
   const [fromHeaders, setFromHeaders] = useState<string[]>([]);
   // Пустое значение — «определить автоматически» (программа сама найдёт общий столбец-ключ).
@@ -241,14 +267,14 @@ export function KeyTransferDialog({
   const [columnMode, setColumnMode] = useState<'all' | 'named' | 'manual'>('all');
   const [picked, setPicked] = useState<string[]>([]);
   const [mappings, setMappings] = useState<{ from: string; to: string }[]>([{ from: '', to: '' }]);
-  const [fill, setFill] = useState<'empty' | 'all'>('empty');
-  const [rowMode, setRowMode] = useState<'matched' | 'both' | 'missing'>('matched');
-  const [keepFormulas, setKeepFormulas] = useState(false);
+  const [fill, setFill] = useState<KeyDialogResult['fill']>(preset?.fill??'empty');
+  const [rowMode, setRowMode] = useState<'matched' | 'both' | 'missing'>(preset?.onlyMissing?'missing':preset?.addMissing?'both':'matched');
+  const [keepFormulas, setKeepFormulas] = useState(!!preset?.keepFormulas);
   const [conditions, setConditions] = useState<ConditionDraft[]>([]);
   const [join, setJoin] = useState<'and' | 'or'>('and');
-  const [skipDuplicates, setSkipDuplicates] = useState(false);
-  const [move, setMove] = useState(false);
-  const [view, setView] = useState<{ options: KeyDialogResult; preview?: KeyPreview; error?: string } | null>(null);
+  const [skipDuplicates, setSkipDuplicates] = useState(compare || !!preset?.skipDuplicates);
+  const [move, setMove] = useState(!isStock && !!preset?.move);
+  const [view, setView] = useState<{ options: KeyDialogResult; preview?: KeyPreview; error?: string; choice?:import('../service/types').ErrorDTO } | null>(null);
 
   useEffect(() => {
     headersOf(current.docId, current.sheet).then(setToHeaders, () => undefined);
@@ -264,19 +290,44 @@ export function KeyTransferDialog({
     return () => { active = false; };
   }, [src, sources, headersOf]);
 
+  useEffect(()=>{
+    if (!preset || !fromHeaders.length || !toHeaders.length) return;
+    const resolve=(h:string[],name:string)=>{
+      if(name.startsWith('#'))return name;
+      const index=h.findIndex(x=>norm(x)===norm(name));
+      return index<0?'':ref(index);
+    };
+    const keys=(h:string[],input?:KeyTransferOptions['key'])=>[input??[]].flat().map(n=>resolve(h,n));
+    const a=keys(fromHeaders,preset.fromKey??preset.key), b=keys(toHeaders,preset.key??preset.fromKey);
+    setKeyFrom(a[0]??''); setKeyTo(b[0]??'');
+    setExtraKeys(a.slice(1).map((from,i)=>({from,to:b[i+1]??''})));
+    if(preset.columns?.length){
+      const pairs=preset.columns.map(c=>({from:resolve(fromHeaders,typeof c==='string'?c:c.from),to:resolve(toHeaders,typeof c==='string'?c:c.to)}));
+      if(isStock){setQtyFrom(pairs[0].from);setQtyTo(pairs[0].to);}
+      else {setColumnMode('manual');setMappings(pairs);}
+    }
+    const filter=(h:string[],f:KeyTransferOptions['sourceFilter'])=>(f?.conditions??[]).map(c=>({...c,column:resolve(h,c.column),value:String(c.value??'')}));
+    setConditions(filter(fromHeaders,preset.sourceFilter));setJoin(preset.sourceFilter?.join??'and');
+    setTargetConditions(filter(toHeaders,preset.targetFilter));setTargetJoin(preset.targetFilter?.join??'and');
+  },[preset,fromHeaders,toHeaders,isStock]);
+
   const options = useMemo<KeyDialogResult | null>(() => {
     const s = sources[src];
     if (!s) return null;
     if (extraKeys.length && (!keyFrom || !keyTo || extraKeys.some((k) => !k.from || !k.to))) return null;
     if (columnMode === 'named' && picked.length === 0) return null;
     if (columnMode === 'manual' && mappings.some((pair) => !pair.from || !pair.to)) return null;
-    if (conditions.some(invalidCondition)) return null;
+    if (conditions.some(invalidCondition) || targetConditions.some(invalidCondition) || (isStock && !(qtyFrom && qtyTo))) return null;
     return {
       from: { docId: s.docId, sheet: s.sheet },
       to: { docId: current.docId, sheet: current.sheet },
       key: extraKeys.length ? [keyTo, ...extraKeys.map((k) => k.to)] : keyTo || undefined,
       fromKey: extraKeys.length ? [keyFrom, ...extraKeys.map((k) => k.from)] : keyFrom || undefined,
-      columns: columnMode === 'manual' ? mappings : columnMode === 'named' ? picked : undefined,
+      similarity:approx?threshold:undefined, chosen:approx?chosen:undefined,
+      reportFilter, logic:logic.trim()||undefined,
+      stock: isStock ? stock : undefined,
+      targetFilter: targetConditions.length ? { conditions: conditionArgs(targetConditions), join: targetJoin } : undefined,
+      columns: isStock ? [{ from: qtyFrom, to: qtyTo }] : columnMode === 'manual' ? mappings : columnMode === 'named' ? picked : undefined,
       fill: rowMode === 'missing' ? 'empty' : fill,
       addMissing: rowMode === 'both',
       onlyMissing: rowMode === 'missing',
@@ -285,7 +336,7 @@ export function KeyTransferDialog({
       skipDuplicates,
       move,
     };
-  }, [sources, src, current.docId, current.sheet, keyTo, keyFrom, extraKeys, columnMode, picked, mappings, fill, rowMode, keepFormulas, conditions, join, skipDuplicates, move]);
+  }, [sources, src, current.docId, current.sheet, keyTo, keyFrom, extraKeys, columnMode, picked, mappings, fill, rowMode, keepFormulas, conditions, join, skipDuplicates, move, isStock, stock, qtyFrom, qtyTo, reportFilter, targetConditions, targetJoin, logic, approx, threshold, chosen]);
 
   const currentView = options && view?.options === options ? view : null;
   const p = currentView?.preview;
@@ -306,7 +357,7 @@ export function KeyTransferDialog({
     const id = setTimeout(() => {
       preview(options).then(
         (r) => {
-          if (alive) setView(r.ok ? { options, preview: r.preview } : { options, error: r.error.message });
+          if (alive) setView(r.ok ? { options, preview: r.preview } : { options, error: r.error.message, choice:r.error.code==='chooseName'?r.error:undefined });
         },
         () => {
           if (alive) setView({ options, error: t('dlg.key.previewError') });
@@ -332,13 +383,18 @@ export function KeyTransferDialog({
 
   return (
     <Modal
-      title={t('dlg.key.title')}
+      title={t(isStock ? 'op.stock.title' : compare ? 'cmd.reconcile' : 'dlg.key.title')}
       testId="key-transfer"
-      okLabel={t('dlg.key.ok')}
-      okDisabled={!options || !canRun}
+      okLabel={t(isStock ? 'recon.distribute' : compare ? 'recon.close' : 'dlg.key.ok')}
+      okDisabled={!compare && (!options || !canRun)}
       onCancel={() => onDone(null)}
-      onOk={() => options && p && onDone({ ...options, expectedVersions: p.versions })}
+      onOk={() => compare ? onDone(null) : options && p && onDone({ ...options, expectedVersions: p.versions })}
     >
+      <div className="form-row"><label>{t('recon.selectTo')}
+        <select data-testid="key-target" value={targets.findIndex(x=>x.docId===current.docId&&x.sheet===current.sheet)}
+          onChange={e=>onTarget?.(targets[Number(e.target.value)])}>
+          {targets.map((item,i)=><option value={i} key={i}>{item.label}</option>)}
+        </select></label></div>
       <p>{t('dlg.key.text', { sheet: curSheet.name, file: cur.name })}</p>
       {sources.length === 0 ? (
         <div className="form-error">{t('dlg.key.noSource')}</div>
@@ -348,6 +404,7 @@ export function KeyTransferDialog({
             <span className="form-label">{t('dlg.key.from')}</span>
             <select aria-label={t('dlg.key.from')} value={src} onChange={(e) => {
               setSrc(Number(e.target.value));
+              setQtyFrom('');setChosen([]);
               setFromHeaders([]);
               setKeyFrom('');
               setExtraKeys([]);
@@ -403,6 +460,10 @@ export function KeyTransferDialog({
             </button>
             <HelpDot id="field.compositeKey" />
           </div>
+          {!isStock && <div className="form-row">
+            <label><input type="checkbox" checked={approx} onChange={e=>{setApprox(e.target.checked);setChosen([]);}}/>{t('recon.approx')}</label>
+            {approx && <label>{t('recon.limit')}<input type="number" value={threshold} min={60} max={100} onChange={e=>{setThreshold(Number(e.target.value));setChosen([]);}}/></label>}
+          </div>}
           <fieldset data-testid="key-source-filter">
             <legend>
               {t('dlg.key.sourceFilter')}
@@ -410,6 +471,34 @@ export function KeyTransferDialog({
             </legend>
             <ConditionFields columns={choices(fromHeaders)} conditions={conditions} join={join} onConditions={setConditions} onJoin={setJoin} optional />
           </fieldset>
+          <fieldset data-testid="key-target-filter">
+            <legend>{t('recon.targetFilter')}</legend>
+            <ConditionFields columns={choices(toHeaders)} conditions={targetConditions} join={targetJoin} onConditions={setTargetConditions} onJoin={setTargetJoin} optional />
+          </fieldset>
+          {(conditions.length+targetConditions.length>1 || logic) && <fieldset>
+            <legend>{t('recon.logic')}</legend>
+            <input aria-label={t('recon.logic')} value={logic} maxLength={512} onChange={e=>setLogic(e.target.value)}/>
+            <div className="hint">{t('recon.logicHint')}</div>
+          </fieldset>}
+          {isStock ? <fieldset data-testid="stock-rule">
+            <legend>{t('op.stock.title')}</legend>
+            <p>{t('recon.stockHint')}</p>
+            <label>{t('recon.sourceQty')}<select value={qtyFrom} onChange={e => setQtyFrom(e.target.value)}>
+              <option value="">{t('dlg.key.chooseColumn')}</option>{columnOptions(fromHeaders)}
+            </select></label>
+            <label>{t('recon.targetQty')}<select value={qtyTo} onChange={e => setQtyTo(e.target.value)}>
+              <option value="">{t('dlg.key.chooseColumn')}</option>{columnOptions(toHeaders)}
+            </select></label>
+            <label>{t('recon.mode')}<select value={stock.mode} onChange={e => setStock({...stock,mode:e.target.value as Stock['mode']})}>
+              {['fixed','topUp','surplus','balance'].map(m => <option value={m} key={m}>{t(`recon.mode.${m}`)}</option>)}
+            </select></label>
+            {(['amount','reserve','below','precision'] as const).map(k =>
+              k === 'amount' && !['fixed','topUp'].includes(stock.mode) ? null :
+              <label key={k}>{t(`recon.${k}`)}
+                <input type="number" min="0" step={k === 'precision' ? 1 : 'any'} max={k === 'precision' ? 3 : undefined}
+                  value={stock[k] ?? ''} onChange={e => setStock({...stock, [k]: k === 'below' && !e.target.value ? undefined : Number(e.target.value)})}/>
+              </label>)}
+          </fieldset> : <>
           <fieldset>
             <legend>
               {t('dlg.key.rowMode')}
@@ -494,25 +583,50 @@ export function KeyTransferDialog({
               <input type="radio" checked={fill === 'all'} onChange={() => setFill('all')} />
               {t('dlg.key.fillAll')}
             </label>
+            {(['emptyOrZero','higher','lower'] as const).map(f => <label key={f}>
+              <input type="radio" checked={fill === f} onChange={() => setFill(f)}/>{t(`recon.fill.${f}`)}
+            </label>)}
             {fill === 'all' && <label>
               <input type="checkbox" checked={keepFormulas} onChange={(e) => setKeepFormulas(e.target.checked)} />
               {t('dlg.key.keepFormulas')}
               <HelpDot id="field.keyKeepFormulas" />
             </label>}
           </fieldset>}
-          <label>
+          {!compare && <label>
             <input type="checkbox" checked={move} onChange={(e) => setMove(e.target.checked)} />
             {t('dlg.key.move')}
             <HelpDot id="field.moveSource" />
-          </label>
+          </label>}
+          </>}
           <label>
             <input type="checkbox" checked={skipDuplicates} onChange={(e) => setSkipDuplicates(e.target.checked)} />
             {t('dlg.key.skipDuplicates')}
             <HelpDot id="field.skipDuplicates" />
           </label>
+          <div className="form-row">
+            <label>{t('recon.filter')}
+              <select data-testid="review-filter" value={reportFilter} onChange={e => setFilter(e.target.value as ReportFilter)}>
+                {["all","success","skipped","conflict","missing","different","price","quantity","same","protected","duplicate","blank","matched"].map(f => <option value={f} key={f}>{t(`recon.filter.${f}`)}</option>)}
+              </select>
+            </label>
+            <button type="button" disabled={!options || !p} data-testid="export-plan" onClick={async () => {
+              if (!options || !p) return;
+              try {
+                const path = await window.api.saveDialog(t('recon.previewFile'));
+                if (!path) return;
+                await core.exportKeyReport({...options, label:'', expectedVersions:p.versions}, path, reportFilter);
+                setNotice(t('recon.saved'));
+              } catch (e) { setNotice(e instanceof Error ? e.message : t('recon.reportFail')); }
+            }}>{t('recon.export')}</button>
+          </div>
+          <div role="status">{notice}</div>
           <div className="key-preview" data-testid="key-preview" aria-live="polite">
             <b>{t('dlg.key.preview')}</b>
             {currentView?.error && <div className="form-error">{currentView.error}</div>}
+            {currentView?.choice && <div className="form-row">
+              {[...(currentView.choice.options??[]),{value:'',label:t('recon.omit')}].map(c=>
+                <button key={c.value} type="button" onClick={()=>setChosen([...chosen,{source:String(currentView.choice?.params?.name),target:c.value}])}>{c.label}</button>)}
+            </div>}
             {p && (
               <>
                 <div>{t('dlg.key.previewText', { count: p.count, rows: p.rows, busy: p.busy, replaced: p.replaced, added: p.added, missing: p.missingTotal })}</div>
@@ -531,7 +645,18 @@ export function KeyTransferDialog({
                 {p.missingTotal > 0 && (
                   <div className="hint">{t('dlg.key.previewMissing', { list: p.missing.slice(0, 5).join(', ') + (p.missingTotal > 5 ? ', …' : '') })}</div>
                 )}
-                {!canRun && <div className="hint">{t('dlg.key.nothing')}</div>}
+                {!!p.skippedComparison && <div>{t('note.keySkippedComparison',{n:p.skippedComparison})}</div>}
+                <details open={compare} data-testid="review">
+                  <summary>{t('recon.details')} · {p.reviewCount}</summary>
+                  <div>{t('recon.visible',{n:p.review.length,total:p.reviewCount})}</div>
+                  <div style={{maxHeight:230, overflow:'auto'}}>
+                    <table className="review-table">
+                      <thead><tr>{['key','product','result','differences','reasons'].map(h => <th key={h}>{t(`recon.${h}`)}</th>)}</tr></thead>
+                      <tbody>{p.review.map((row,i) => <tr key={i}><td>{row.key}</td><td>{row.product}</td><td>{row.result}</td><td>{row.differences}</td><td>{row.details}</td></tr>)}</tbody>
+                    </table>
+                  </div>
+                </details>
+                {!compare && !canRun && <div className="hint">{t('dlg.key.nothing')}</div>}
                 {p.examples.length > 0 && (
                   <details>
                     <summary>{t('dlg.key.examples')}</summary>

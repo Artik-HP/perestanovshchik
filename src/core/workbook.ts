@@ -50,7 +50,7 @@ export class Workbook {
     // buildFromSheets в 2–3 раза быстрее, чем addSheet + setSheetContent (нет поштучного учёта для отмены).
     // Порядок ключей объекта JavaScript может поменять (имена-числа вроде «2024» встают первыми),
     // но порядок листов хранится в wb.order, а id сопоставляются по имени.
-    const input: Record<string, RawCellContent[][]> = {};
+    const input: Record<string, RawCellContent[][]> = Object.create(null);
     for (const s of sheets) input[s.name] = normalizeCells(s.cells);
     const hf = HyperFormula.buildFromSheets(input, HF_CONFIG);
     const wb = new Workbook(hf);

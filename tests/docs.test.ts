@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import ru from '../src/i18n/ru.json';
 import { commandHelp } from '../src/core/command-help';
-import { parseCommand, type ParseContext } from '../src/core/commands';
+import { parseLocal, parseCommand, type ParseContext } from '../src/core/commands';
 import { MENU, keyLabel } from '../src/shared/commands';
 import { helpSections, parseMarkdown } from '../src/renderer/help';
 
@@ -125,7 +125,7 @@ describe('ИНСТРУКЦИЯ.md', () => {
       .filter((l) => l.startsWith('| `'))
       .map((l) => backticks(l)[0]);
     expect(commands.length).toBeGreaterThan(50);
-    const notUnderstood = commands.filter((c) => parseCommand(c, ctx).kind === 'unknown');
+    const notUnderstood = commands.filter((c) => parseLocal(c, ctx).kind === 'unknown');
     expect(notUnderstood).toEqual([]);
   });
 

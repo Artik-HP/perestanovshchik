@@ -307,6 +307,11 @@ function build(created: string): CatalogEntry[] {
   // ───────── магазины и склады ─────────
   for (let n = 1; n <= 9; n++) {
     const value = t('preset.tpl.storeValue', { n });
+    for (let m=1; m<=9; m++) {
+      if(m===n)continue;
+      const to=t('preset.tpl.storeValue',{n:m});
+      add('stores','balance',{from:value,to},[['redistributeStock',{from:value,targets:[to],stock:{mode:'balance'}}]]);
+    }
     const v = { col: H('store'), value };
     add('stores', 'storeMove', v, [byCond([{ column: H('store'), op: 'eq', value }], sheetTo(value))]);
     add('stores', 'storeCopy', v, [byCond([{ column: H('store'), op: 'eq', value }], sheetTo(value), { copy: true })]);

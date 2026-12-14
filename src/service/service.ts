@@ -1,19 +1,22 @@
 // Сервис ядра: открытые документы, выдача видимой части листа, выполнение операций, сохранение.
 // Работает в отдельном процессе (utilityProcess), чтобы тяжёлые вычисления не блокировали интерфейс.
+import { protectText } from '../core/text';
+import { zStock } from '../core/stock-schema';
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { cellKey, colToLetters, type Rect } from '../core/address';
 import { OpError } from '../core/errors';
 import { formatNumber, formatValue, formulaToRu } from '../core/format';
 import { History, OverwriteRequired, TransactionError, type HistoryEntry, type OpCall, type Report } from '../core/history';
 import { buildAiContext, type AiBookContext } from '../core/ai-context';
 import { matchedRows } from '../core/ops/condition';
-import { movedKeyCells, planKeyTransfer, readSourceTable, type KeyOptions } from '../core/ops/keys';
-import { OPERATIONS, toolDefinitions } from '../core/ops/registry';
-import { buildClip, countDependents } from '../core/transfer';
-import { closestExample, parseCommand, type ParseDoc } from '../core/commands';
+import { movedKeyCells, planKeyTransfer, readSourceTable, type Reconciliation, type KeyOptions } from '../core/ops/keys';
+import { reconciliationXlsx, reviewLine, selected, type ReportInput } from '../core/io/reconciliation';
+import { OPERATIONS, publicOp, toolDefinitions } from '../core/ops/registry';
+import { buildClip, countDependents, freeSheetName } from '../core/transfer';
+import { closestExample, parseLocal, type ParseDoc } from '../core/commands';
 import { findMissingPlace, resolvePlace, type ParsedTransfer } from '../core/free-transfer';
 import { TRANSFER_TOOL, transferToolDefinition, zAiTransfer, type AiTransferParams } from '../core/ai-transfer';
 import { norm } from '../core/words';
@@ -39,6 +42,7 @@ import type {
   Stats,
   StyleView,
   ConditionToNewFile,
+  ReportFilter,
   KeyPreviewResult,
   KeyTransferOptions,
   CommandOptions,
@@ -63,6 +67,7 @@ interface Doc {
   notes: string[];
   version: number;
   /** Точный пункт истории. null — исходное состояние, undefined — книга ещё не сохранена. */
+  savedPath?: string;
   savedAt: HistoryEntry | null | undefined;
   recovery?: { id: string; revision?: HistoryEntry | null };
 }
@@ -77,6 +82,8 @@ export class CoreService implements CoreApi {
    */
   private links = new WeakMap<HistoryEntry, { docId: string; docName: string; entry: HistoryEntry }>();
 
+  private completed = new Set<string>();
+  private lastTransfer?: { sourceEntry:HistoryEntry|null; options: KeyTransferOptions; report: ReportInput; entry: HistoryEntry };
   private recipes: Recipe[] | null = null;
   private recipeQueue: Promise<unknown> = Promise.resolve();
   private fileQueue: Promise<unknown> = Promise.resolve();
@@ -127,7 +134,7 @@ export class CoreService implements CoreApi {
     const ext = extname(path).toLowerCase();
     let bytes: Uint8Array;
     try {
-      bytes = new Uint8Array(await readFile(path));
+      bytes = await readFile(path);
     } catch (e) {
       throw new OpError('fileRead', { details: (e as Error).message });
     }
@@ -160,6 +167,7 @@ export class CoreService implements CoreApi {
     return this.queueFile(async () => {
       const d = this.docs.get(docId);
       if (d) await this.clearRecovery(d);
+      if (this.lastTransfer?.options.to.docId === docId) this.lastTransfer = undefined;
       this.docs.delete(docId);
     });
   }
@@ -329,6 +337,12 @@ export class CoreService implements CoreApi {
   async execute(docId: string, o: ExecOptions): Promise<ExecResult> {
     const d = this.get(docId);
     try {
+      for (const call of o.calls) publicOp(call.op);
+      if (o.calls.length===1 && o.calls[0].op==='transferByKey'){
+        const p=publicOp('transferByKey').schema.parse(o.calls[0].params) as Omit<KeyTransferOptions,'from'|'to'> & {sheet?:string;from:string};
+        const r=this.doKeyTransfer({...p,label:o.label,askOverwrite:o.askOverwrite,from:{docId,sheet:d.wb.sheetId(p.from)},to:{docId,sheet:d.wb.sheetId(p.sheet)}});
+        return r.ok?{ok:true,report:r.report,doc:this.info(d)}:r;
+      }
       const r = d.h.execute(o.label, o.calls, { mergePolicy: o.mergePolicy }, o.askOverwrite);
       d.version++;
       return { ok: true, report: reportDTO(r), doc: this.info(d) };
@@ -352,6 +366,7 @@ export class CoreService implements CoreApi {
 
   async undoTo(docId: string, index: number): Promise<UndoResult> {
     const d = this.get(docId);
+    if (!Number.isInteger(index) || index < -1) return this.info(d);
     let linked: Doc | undefined;
     while (d.h.entries.length > index + 1) linked = this.step(d, 'undo') ?? linked;
     while (d.h.entries.length < index + 1 && d.h.canRedo) linked = this.step(d, 'redo') ?? linked;
@@ -373,9 +388,13 @@ export class CoreService implements CoreApi {
         throw new OpError(lost ? 'linkedLost' : dir === 'undo' ? 'linkedUndo' : 'linkedRedo', { name: other.name });
       }
       other.h[dir]();
-      other.version++;
     }
-    d.h[dir]();
+    try { d.h[dir](); }
+    catch (e) {
+      if (other) other.h[dir==='undo'?'redo':'undo']();
+      throw e;
+    }
+    if(other) other.version++;
     d.version++;
     return other;
   }
@@ -498,7 +517,7 @@ export class CoreService implements CoreApi {
 
   // ───────────── перенос по ключу ─────────────
 
-  private keyParts(o: KeyTransferOptions) {
+  private keyParts(o: KeyTransferOptions, audit?: Reconciliation) {
     const src = this.get(o.from.docId);
     const dst = this.get(o.to.docId);
     if (o.expectedVersions && (src.version !== o.expectedVersions.from || dst.version !== o.expectedVersions.to)) {
@@ -509,22 +528,81 @@ export class CoreService implements CoreApi {
     if (src === dst && o.from.sheet === o.to.sheet) throw new OpError('keySameSheet');
     const sheetName = src.wb.sheetName(o.from.sheet);
     const label = src === dst ? q(sheetName) : t('transfer.from', { doc: src.name, sheet: sheetName });
-    const table = readSourceTable(src.wb, o.from.sheet, label);
+    if (!['empty','all','emptyOrZero','higher','lower'].includes(o.fill)) throw new OpError('transferBadParams',{details:t('dlg.key.fill')});
+    const stock = o.stock && zStock.parse(o.stock);
+    if (stock && o.move) throw new OpError('stockFields');
+    const table = readSourceTable(src.wb, o.from.sheet, label, !!stock, !!o.sourceFilter?.conditions.some(c=>c.op==='formula'));
     const opts: KeyOptions = {
       key: o.key, fromKey: o.fromKey, columns: o.columns, fill: o.fill, addMissing: o.addMissing, skipDuplicates: o.skipDuplicates,
-      sourceFilter: o.sourceFilter, onlyMissing: o.onlyMissing, keepFormulas: o.keepFormulas,
+      similarity:o.similarity, chosen:o.chosen, logic:o.logic, stock, targetFilter: o.targetFilter, sourceFilter: o.sourceFilter, onlyMissing: o.onlyMissing, keepFormulas: o.keepFormulas,
     };
-    return { src, dst, table, opts, plan: planKeyTransfer(dst.wb, o.to.sheet, table, opts) };
+    return { src, dst, table, opts, plan: planKeyTransfer(dst.wb, o.to.sheet, table, opts, audit) };
+  }
+
+  private snapshotReport(o: KeyTransferOptions, audit: Reconciliation, parts: ReturnType<CoreService['keyParts']>, actual: boolean): ReportInput {
+    const { src, dst, plan } = parts;
+    return {
+      from: t('transfer.from', { doc: src.name, sheet: src.wb.sheetName(o.from.sheet) }),
+      to: t('transfer.from', { doc: dst.name, sheet: dst.wb.sheetName(o.to.sheet) }),
+      move: o.move, fill: o.fill, stock: !!o.stock, plan, audit, actual,
+      before: plan.writes.map((w) => {
+        const value = dst.wb.value(o.to.sheet, w.row, w.col);
+        return value && typeof value === 'object' ? value.value : value;
+      }),
+      sourceBefore: plan.writes.map((w) => {
+        const value = src.wb.value(o.from.sheet, w.from.row, w.from.col);
+        return value && typeof value === 'object' ? value.value : value;
+      }),
+    };
+  }
+
+  private lastResult() {
+    const last = this.lastTransfer;
+    if (!last || !this.docs.get(last.options.to.docId)?.h.entries.includes(last.entry)) throw new OpError('noLastTransfer');
+    return last;
+  }
+
+  async exportKeyReport(o: KeyTransferOptions | null, path: string, filter: ReportFilter = 'all'): Promise<void> {
+    return this.queueFile(async () => {
+      const destination = resolve(path).toLowerCase();
+      const inUse = () => [...this.docs.values()].some((d) =>
+        [d.path, d.savedPath].some((p) => p && resolve(p).toLowerCase() === destination));
+      if (extname(destination) !== '.xlsx' || inUse()) throw new OpError('reportDestination');
+      const audit: Reconciliation = { source: [], targetOnly: [] };
+      const parts = o ? this.keyParts(o, audit) : null;
+      const report = o && parts ? this.snapshotReport(o, audit, parts, false) : this.lastResult().report;
+      const versions = parts && [parts.src.version, parts.dst.version];
+      try {
+        const data = await reconciliationXlsx(report, filter);
+        await writeAtomic(path, data, async () => {
+          await this.backupExisting(path);
+          if (inUse()) throw new OpError('reportDestination');
+          if (parts && versions && (versions[0] !== parts.src.version || versions[1] !== parts.dst.version)) throw new OpError('transferPlanChanged');
+        });
+      } catch (e) {
+        if (e instanceof OpError) throw e;
+        throw new OpError('fileWrite', { details: (e as Error).message });
+      }
+    });
   }
 
   async keyPreview(o: KeyTransferOptions): Promise<KeyPreviewResult> {
     try {
-      const { src, dst, table, plan } = this.keyParts(o);
+      const audit: Reconciliation = { source: [], targetOnly: [] };
+      const { src, dst, table, plan } = this.keyParts(o, audit);
+      const filter = o.reportFilter ?? 'all';
+      const lines = audit.source.filter((r) => selected(r, filter));
+      const review = lines.slice(0, 100).map(reviewLine);
+      const extra = filter === 'all' || filter === 'missing' ? audit.targetOnly : [];
+      for (const row of extra.slice(0, 100 - review.length)) {
+        review.push({ key: row.key, product: '', result: t('recon.targetOnly'), differences: '', details: '' });
+      }
       const name = (headers: string[], c: number) => (headers[c] ? q(headers[c]) : colToLetters(c));
       const tHeaders = dst.wb.hasHeader(o.to.sheet) ? dst.wb.headers(o.to.sheet) : [];
       return {
         ok: true,
         preview: {
+          review, reviewCount: lines.length + extra.length,
           count: plan.writes.length,
           rows: plan.rowsTouched,
           busy: plan.busy,
@@ -546,6 +624,7 @@ export class CoreService implements CoreApi {
           filteredRows: plan.filteredRows,
           existingRows: plan.existingRows,
           protectedFormulas: plan.protectedFormulas,
+          skippedComparison: plan.skippedComparison,
           versions: { from: src.version, to: dst.version },
           missingFormulas: plan.missingFormulas,
           examples: plan.writes.slice(0, 8).map((w) => {
@@ -574,9 +653,17 @@ export class CoreService implements CoreApi {
   }
 
   private doKeyTransfer(o: KeyTransferOptions): TransferResult {
-    const { src, dst, table, opts, plan } = this.keyParts(o);
+    if (o.requestId && this.completed.has(o.requestId)) throw new OpError('alreadyApplied');
+    const audit: Reconciliation = { source: [], targetOnly: [] };
+    const parts = this.keyParts(o, audit);
+    const { src, dst, table, opts, plan } = parts;
     if (o.askOverwrite && plan.replaced > 0) return { ok: false, confirm: { overwritten: plan.replaced } };
-    const ctx = { mergePolicy: 'expand' as const };
+    const snapshot = this.snapshotReport(o, audit, parts, true);
+    const remember = () => {
+      if (o.requestId) this.completed.add(o.requestId);
+      this.lastTransfer = { sourceEntry: this.revision(src), options: structuredClone(o), report: snapshot, entry: dst.h.entries.at(-1)! };
+    };
+    const ctx = { mergePolicy: 'expand' as const, preparedKeyPlan: plan };
     const srcName = src.wb.sheetName(o.from.sheet);
     const dstName = dst.wb.sheetName(o.to.sheet);
     const shared = opts;
@@ -585,15 +672,18 @@ export class CoreService implements CoreApi {
       // Внутри одного файла — одна транзакция и одна запись истории.
       const r = dst.h.execute(o.label, [{ op: 'transferByKey', params: { sheet: dstName, from: srcName, ...shared, move: o.move } }], ctx);
       dst.version++;
+      remember();
       return { ok: true, report: reportDTO(r), docs: [this.info(dst)] };
     }
 
-    const rIn = dst.h.execute(o.label, [{ op: 'importByKey', params: { sheet: dstName, table, ...shared } }], ctx);
+    // Отмена работает по журналу, а выполненная операция не должна удерживать весь источник в памяти.
+    const compact = { label:table.label, headers:table.headers, cols:table.cols, rows:[], fmts:[], rowIds:[] };
+    const rIn = dst.h.execute(o.label, [{ op: 'importByKey', params: { sheet: dstName, table:compact, ...shared } }], ctx);
     let rOut: Report | null = null;
-    const moved = o.move ? movedKeyCells(plan) : [];
+    const moved = o.stock ? plan.debits : o.move ? movedKeyCells(plan) : [];
     if (moved.length > 0) {
       try {
-        rOut = src.h.execute(o.label, [{ op: 'clearCells', params: { sheet: srcName, cells: moved, to: dst.name } }], ctx);
+        rOut = src.h.execute(o.label, [{ op: o.stock ? 'debitStock' : 'clearCells', params: { sheet: srcName, cells: moved, to: dst.name } }], ctx);
       } catch (e) {
         dst.h.discardLast();
         throw e;
@@ -605,6 +695,7 @@ export class CoreService implements CoreApi {
       src.version++;
     }
     dst.version++;
+    remember();
     const report: Report = rOut ? { ...rIn, steps: [...rOut.steps, ...rIn.steps], notes: [...rOut.notes, ...rIn.notes] } : rIn;
     return { ok: true, report: reportDTO(report), docs: [this.info(dst), this.info(src)] };
   }
@@ -652,14 +743,66 @@ export class CoreService implements CoreApi {
     const d = this.get(docId);
     const wb = d.wb;
     const sheetName = wb.sheetName(o.sheet);
-    const parsed = parseCommand(o.text, {
+    if (o.requestId && this.completed.has(o.requestId)) return {ok:false, kind:'error',error:errorDTO(new OpError('alreadyApplied'))};
+    const ctx = {
       sheet: sheetName,
       headers: wb.hasHeader(o.sheet) ? wb.headers(o.sheet) : [],
       sheets: wb.sheetNames(),
       ...wb.size(o.sheet),
       selection: o.selection,
       docs: this.parseDocs(d),
-    });
+    };
+    const parsed=parseLocal(o.text,ctx);
+    try {
+      const shop=parsed.kind==='shop'?parsed.action:null;
+      const place=(p:{docId:string;sheet:string})=>({docId:p.docId,sheet:this.get(p.docId).wb.sheetId(p.sheet)});
+      if (shop) switch(shop.action) {
+        case 'transfer': return this.runTransfer(d,shop.params,o.text,o.plan,o.requestId);
+        case 'op': {
+          const result=this.runCalls(d,o.text,[shop.call],'builtin',o.plan);
+          if (result.ok && o.requestId) this.completed.add(o.requestId);
+          return result;
+        }
+        case 'missing': throw new OpError('fileNotFound',{name:shop.name,files:ctx.docs.map(d=>d.name).join(', ')});
+        case 'lastReport': case 'selective': return {ok:false,kind:'workshop',action:shop.action};
+        case 'reconcile': case 'transferByKey': {
+          const from=shop.from && place(shop.from);
+          let to=shop.to && place(shop.to);
+          if (!to && from?.docId===docId && from.sheet===o.sheet) {
+            const next=ctx.docs.flatMap(doc=>doc.sheets.map(s=>({docId:doc.id,sheet:s.name}))).find(s=>s.docId!==docId||s.sheet!==sheetName);
+            if (next) to=place(next);
+          }
+          const {from:ignoredFrom,to:ignoredTo,...preset}=shop.preset??{};
+          return {ok:false,kind:'workshop',action:shop.action,from,to,filter:shop.filter,preset};
+        }
+        case 'again': {
+          const last=this.lastResult(), prev=last.options;
+          const src=this.get(prev.from.docId), dst=this.get(prev.to.docId);
+          if (last.sourceEntry!==this.revision(src) || this.revision(dst)!==last.entry) throw new OpError('transferPlanChanged');
+          if (!shop.target && shop.min===undefined) {
+            return {ok:false,kind:'workshop',action:'transferByKey',from:prev.from,to:prev.to,preset:prev};
+          }
+          const options={...prev, requestId:o.requestId, expectedVersions:undefined, label:o.text, to:shop.target?place(shop.target):prev.to};
+          if(shop.min!==undefined) {
+            const names=src.wb.headers(prev.from.sheet);
+            const col=names.find(h=>/^(остаток|остатки|залишок|залишки)$/i.test(h));
+            if(!col) throw new OpError('stockFields');
+            options.sourceFilter={join:'and',conditions:[{column:col,op:'gt',value:shop.min}]};
+          }
+          return this.runTransferOpts(d,options,!!o.plan||!!prev.stock||shop.min!==undefined,'builtin');
+        }
+        case 'unmatched': {
+          const last=this.lastResult(), source=this.get(last.options.from.docId);
+          if(this.revision(source)!==last.sourceEntry) throw new OpError('transferPlanChanged');
+          const rows=last.report.audit.source.filter(r=>!r.writes).map(r=>r.row+1);
+          if(!rows.length) throw new OpError('noMatches');
+          const call={op:'moveRowsToSheet',params:{sheet:source.wb.sheetName(last.options.from.sheet),rows,copy:true,to:{sheet:freeSheetName(source.wb,t('recon.skippedSheet'))}}};
+          return this.runCalls(source,o.text,[call],'builtin',false);
+        }
+        case 'union': return this.collectBooks(o.text);
+      }
+    } catch(e) {return {ok:false,kind:'error',error:errorDTO(e)};}
+    if(parsed.kind==='shop')throw new OpError('noMatches');
     if (parsed.kind === 'unknown') {
       const examples = allExamples();
       const example = closestExample(o.text, examples);
@@ -673,11 +816,42 @@ export class CoreService implements CoreApi {
     if (parsed.kind === 'recipe') {
       return this.runRecipeCalls(d, o.sheet, parsed.name, o.text, o.plan);
     }
-    if (parsed.kind === 'transfer') return this.runTransfer(d, parsed.transfer, o.text, o.plan);
+    if (parsed.kind === 'transfer') return this.runTransfer(d, parsed.transfer, o.text, o.plan,o.requestId);
     return this.runCalls(d, o.text, parsed.calls, 'builtin', o.plan);
   }
 
   /** Открытые файлы для разбора команд: названия файлов и листов, заголовки, размеры. */
+  private collectBooks(label:string):CommandResult {
+    const sources=[...this.docs.values()].map(d=>{
+      const sheet=d.wb.order[0];
+      if(!d.wb.hasHeader(sheet)) throw new OpError('unionHeaders',{name:d.name});
+      const headers=d.wb.headers(sheet);
+      const names=headers.map(norm);
+      if(names.some(h=>!h)||new Set(names).size!==names.length)throw new OpError('unionHeaders',{name:d.name});
+      return {d,sheet,headers,names};
+    });
+    const titles=new Map<string,string>();
+    for(const s of sources) s.names.forEach((n,i)=>{if(!titles.has(n))titles.set(n,s.headers[i]);});
+    const cells:(string|number|boolean|null)[][]=[[t('recon.sourceFile'), ...[...titles.values()].map(protectText)]];
+    for(const s of sources){
+      const cols=[...titles.keys()].map(h=>s.names.indexOf(h));
+      const rows=s.d.wb.size(s.sheet).rows;
+      for(let row=1;row<rows;row++){
+        const data=cols.map(c=>{
+          if(c<0)return null;
+          const v=s.d.wb.value(s.sheet,row,c);
+          return typeof v==='string'?protectText(v):v&&typeof v==='object'?protectText(v.value):v;
+        });
+        if(data.some(x=>x!==null))cells.push([protectText(s.d.name),...data]);
+      }
+    }
+    const wb=Workbook.create([{name:t('recon.union'),cells}]);
+    const id='doc'+(++this.seq);
+    const next:Doc={id,path:'',name:t('doc.newName',{n:++this.newSeq}),wb,h:new History(wb),losses:[],notes:[],version:1,savedAt:undefined};
+    this.docs.set(id,next);
+    return {ok:true,doc:this.info(next),by:'builtin',report:{label,steps:[t('recon.collected',{n:cells.length-1})],calls:[],recipe:[],notes:[],overwritten:0,time:new Date().toISOString()}};
+  }
+
   private parseDocs(current: Doc): ParseDoc[] {
     return [...this.docs.values()].map((x) => ({
       id: x.id,
@@ -691,20 +865,20 @@ export class CoreService implements CoreApi {
   }
 
   /** «Переложи значения из файла Т1 в файл Т9 туда, где пусто»: перенос по ключу между файлами из строки команд. */
-  private runTransfer(d: Doc, tr: ParsedTransfer, label: string, plan?: boolean): CommandResult {
+  private runTransfer(d: Doc, tr: ParsedTransfer, label: string, plan?: boolean, requestId?:string): CommandResult {
     try {
       const src = this.get(tr.from.docId);
       const dst = this.get(tr.to.docId);
       const opts: KeyTransferOptions = {
         from: { docId: src.id, sheet: src.wb.sheetId(tr.from.sheet) },
         to: { docId: dst.id, sheet: dst.wb.sheetId(tr.to.sheet) },
-        key: tr.key,
+        requestId, key: tr.key,
         fromKey: tr.fromKey,
         columns: tr.columns,
         fill: tr.fill,
         addMissing: tr.addMissing,
         skipDuplicates: tr.skipDuplicates,
-        sourceFilter: tr.sourceFilter,
+        stock: tr.stock, targetFilter: tr.targetFilter, sourceFilter: tr.sourceFilter,
         onlyMissing: tr.onlyMissing,
         keepFormulas: tr.keepFormulas,
         move: tr.move,
@@ -728,7 +902,8 @@ export class CoreService implements CoreApi {
       const r = this.doKeyTransfer(opts);
       if (!r.ok) return { ok: false, kind: 'error', error: 'error' in r ? r.error : { message: '' } };
       // Перенос между файлами в рецепт не записывается: внутри него данные другого файла.
-      return { ok: true, report: { ...r.report, recipe: [] }, doc: this.info(d), docs: r.docs.filter((x) => x.docId !== d.id), by };
+      const primary = r.docs.some(x=>x.docId===d.id && (x.docId===opts.to.docId||opts.move||opts.stock)) ? d : this.get(opts.to.docId);
+      return { ok: true, report: opts.from.docId === opts.to.docId ? r.report : { ...r.report, recipe: [] }, doc: this.info(primary), docs: r.docs.filter((x) => x.docId !== primary.id), by };
     } catch (e) {
       return { ok: false, kind: 'error', error: errorDTO(e) };
     }
@@ -765,6 +940,7 @@ export class CoreService implements CoreApi {
       throw new OpError('transferBadParams', { details });
     }
     const p: AiTransferParams = r.data;
+    if(p.chosen || p.similarity) throw new OpError('manualSimilarity');
     const src = p.from.file ? this.fileByName(p.from.file, current) : current;
     const dst = p.to?.file ? this.fileByName(p.to.file, current) : current;
     return {
@@ -776,7 +952,7 @@ export class CoreService implements CoreApi {
       fill: p.fill,
       addMissing: p.addMissing,
       skipDuplicates: p.skipDuplicates,
-      sourceFilter: p.sourceFilter,
+      similarity:p.similarity, chosen:p.chosen, logic:p.logic, stock: p.stock, targetFilter: p.targetFilter, sourceFilter: p.sourceFilter,
       onlyMissing: p.onlyMissing,
       keepFormulas: p.keepFormulas,
       move: p.move,
@@ -812,8 +988,9 @@ export class CoreService implements CoreApi {
       ...(plan.mergedTargets ? [t('note.keyMergedTargets', { n: plan.mergedTargets })] : []),
       ...(plan.filteredRows ? [t('note.keyFilteredRows', { n: plan.filteredRows })] : []),
       ...(plan.existingRows ? [t('note.keyExistingRows', { n: plan.existingRows })] : []),
+      ...(plan.skippedComparison ? [t('note.keySkippedComparison', { n: plan.skippedComparison })] : []),
       ...(plan.protectedFormulas ? [t('note.keyProtectedFormulas', { n: plan.protectedFormulas })] : []),
-      t(o.move ? 'plan.transfer.move' : 'plan.transfer.keep', { from: src.name }),
+      o.stock ? t('plan.stock',{mode:t(`recon.mode.${o.stock.mode}`),reserve:o.stock.reserve}) : t(o.move ? 'plan.transfer.move' : 'plan.transfer.keep', { from: src.name }),
     ];
   }
 
@@ -821,6 +998,12 @@ export class CoreService implements CoreApi {
   private runCalls(d: Doc, label: string, calls: OpCallDTO[], by: 'builtin' | 'recipe', plan?: boolean): CommandResult {
     try {
       if (plan) return { ok: false, kind: 'plan', steps: d.h.dryRun(calls, { mergePolicy: 'expand' }), calls, by };
+      if (calls.length === 1 && calls[0].op === 'transferByKey') {
+        const parsed = publicOp('transferByKey').schema.parse(calls[0].params) as Omit<KeyTransferOptions, 'from' | 'to'> & { sheet?: string; from: string };
+        const tr = this.doKeyTransfer({ ...parsed, label, from: { docId: d.id, sheet: d.wb.sheetId(parsed.from) }, to: { docId: d.id, sheet: d.wb.sheetId(parsed.sheet) } });
+        if (tr.ok) return { ok: true, report: tr.report, doc: this.info(d), by };
+        if ('error' in tr) return { ok: false, kind: 'error', error: tr.error };
+      }
       const r = d.h.execute(label, calls, { mergePolicy: 'expand' });
       d.version++;
       return { ok: true, report: reportDTO(r), doc: this.info(d), by };
@@ -860,6 +1043,8 @@ export class CoreService implements CoreApi {
    */
   async checkCalls(docId: string, calls: OpCallDTO[], sheet?: number): Promise<CheckResult> {
     const d = this.get(docId);
+    const manual=calls.findIndex(c=>!!c.params && typeof c.params==='object' && ('chosen' in c.params || 'similarity' in c.params));
+    if(manual>=0)return {ok:false,index:manual,error:errorDTO(new OpError('manualSimilarity'))};
     if (calls.some((c) => c.op === TRANSFER_TOOL)) {
       // Перенос между файлов выполняется отдельно от операций одной книги: только одним вызовом.
       if (calls.length !== 1) return { ok: false, index: calls.findIndex((c) => c.op !== TRANSFER_TOOL) < 0 ? 1 : calls.findIndex((c) => c.op !== TRANSFER_TOOL), error: errorDTO(new OpError('transferAlone')) };
@@ -868,7 +1053,8 @@ export class CoreService implements CoreApi {
         return { ok: true, steps: this.transferSteps(o) };
       } catch (e) {
         // Без code и options: уточняющий вопрос пользователю здесь не нужен, модель исправит сама (буквой «#C»).
-        return { ok: false, index: 0, error: { message: errorDTO(e).message } };
+        const error=errorDTO(e);
+        return { ok: false, index: 0, error: {message:error.message,code:error.code?.startsWith('stock')||error.code==='manualSimilarity'?error.code:undefined} };
       }
     }
     const bad = calls.findIndex((c) => !OPERATIONS.some((o) => o.name === c.op));
@@ -890,6 +1076,7 @@ export class CoreService implements CoreApi {
       this.recipes = raw.map((x) => {
         const r = zRecipe.safeParse(x);
         if (!r.success) throw new OpError('badRecipeFile');
+      for (const step of r.data.steps) publicOp(step.op);
         return r.data as Recipe;
       });
     } catch (e) {
@@ -940,6 +1127,7 @@ export class CoreService implements CoreApi {
   async saveRecipe(recipe: RecipeDTO, oldName?: string): Promise<RecipeDTO[]> {
     const r = zRecipe.safeParse(recipe);
     if (!r.success) throw new OpError('badRecipe', { name: recipe.name ?? '' });
+    for (const step of r.data.steps) publicOp(step.op);
     return this.queueRecipe(async () => {
       const list = await this.loadRecipes();
       const replaced = this.findRecipe(list, oldName ?? recipe.name);
@@ -959,6 +1147,7 @@ export class CoreService implements CoreApi {
 
   private async runRecipeCalls(d: Doc, sheet: number, name: string, label: string, plan?: boolean): Promise<CommandResult> {
     const recipe = this.findRecipe(await this.listRecipes(), name);
+    if (this.docs.get(d.id) !== d) throw new OpError('docNotFound');
     if (!recipe) {
       const err = new OpError('recipeNotFound', { name });
       return { ok: false, kind: 'error', error: errorDTO(err) };
@@ -1023,19 +1212,23 @@ export class CoreService implements CoreApi {
     return join(dirname(d.path), `${base}${t('save.suffix')}.xlsx`);
   }
 
+  private async backupExisting(path: string) {
+    if (!(await exists(path))) return;
+    await mkdir(this.backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const suffix = randomUUID().slice(0, 8);
+    const name = basename(path, extname(path)) + ' ' + stamp + '-' + suffix + extname(path);
+    await copyFile(path, join(this.backupDir, name));
+  }
+
   async save(docId: string, path: string): Promise<DocInfo> {
     return this.queueFile(async () => {
       const d = this.get(docId);
       const revision = this.revision(d);
       try {
         const data = await writeXlsx(d.wb);
-        await writeAtomic(path, data, async () => {
-          if (!(await exists(path))) return;
-          await mkdir(this.backupDir, { recursive: true });
-          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-          const suffix = randomUUID().slice(0, 8);
-          await copyFile(path, join(this.backupDir, `${basename(path, extname(path))} ${stamp}-${suffix}${extname(path)}`));
-        });
+        await writeAtomic(path, data, () => this.backupExisting(path));
+        d.savedPath = path;
       } catch (e) {
         throw new OpError('fileWrite', { details: (e as Error).message });
       }
@@ -1057,7 +1250,9 @@ async function exists(p: string): Promise<boolean> {
 }
 
 function reportDTO(r: ReturnType<History['execute']>): ReportDTO {
-  return { ...r, time: r.time.toISOString() };
+  // Внутренние шаги содержат снимок всей книги-источника. Они нужны только журналу ядра.
+  const internal = r.calls.some((c) => !OPERATIONS.some((op) => op.name === c.op));
+  return { ...r, ...(internal ? { calls: [], recipe: [] } : {}), time: r.time.toISOString() };
 }
 
 export function errorDTO(e: unknown): ErrorDTO {

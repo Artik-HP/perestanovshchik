@@ -16,6 +16,7 @@ export function buildMenu(win: BrowserWindow, enabled: Record<string, boolean> =
             registerAccelerator: false,
             enabled: enabled[it.cmd] ?? true,
             click: () => {
+              if (win.isDestroyed() || win.webContents.isDestroyed()) return;
               if (it.cmd === 'quit') win.close();
               else win.webContents.send('menu', it.cmd);
             },

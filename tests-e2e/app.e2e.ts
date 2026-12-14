@@ -784,6 +784,65 @@ describe('Интерфейс', () => {
     await until(async () => JSON.stringify(await result()) === JSON.stringify(expected), 10_000, result);
   });
 
+  it('сверка без изменений, отчёт, перераспределение 20 + 3 и общая отмена', async()=>{
+    for(const n of [20,3]){
+      const b=new ExcelJS.Workbook();
+      b.addWorksheet('Остатки').addRows([['Артикул','Остаток','Товар'],['А019',n,'Чай']]);
+      const path=join(dir,'Остатки '+n+'.xlsx');
+      await b.xlsx.writeFile(path);
+      await app.evaluate(({ BrowserWindow }, f) => BrowserWindow.getAllWindows()[0].webContents.send('open-path', f), path);
+      await until(async()=>(await read(1,1,1,1))[0][0]===String(n));
+    }
+    const menu=async(name:string)=>app.evaluate(({BrowserWindow},cmd)=>BrowserWindow.getAllWindows()[0].webContents.send('menu',cmd),name);
+    const dlg=page.getByTestId('key-transfer');
+    const pick=async()=>{
+      const from=dlg.getByLabel('Откуда');
+      await from.selectOption((await from.locator('option',{hasText:'Остатки 20.xlsx'}).getAttribute('value'))!);
+    };
+    await menu('reconcile');
+    await pick();
+    await dlg.getByTestId('review-filter').selectOption('quantity');
+    await dlg.getByTestId('review').getByText('А019').waitFor();
+    const path=join(dir,'Сверка.xlsx');
+    await app.evaluate(({dialog},filePath)=>{
+      const prev=dialog.showSaveDialog;
+      dialog.showSaveDialog=async()=>{dialog.showSaveDialog=prev;return {canceled:false,filePath};};
+    },path);
+    await dlg.getByTestId('export-plan').click();
+    await dlg.getByText('Отчёт сохранён').waitFor();
+    const review=new ExcelJS.Workbook();
+    await review.xlsx.readFile(path);
+    expect(review.worksheets[1].getCell('A2').value).toBe('А019');
+    await dlg.getByTestId('ok').click();
+    expect((await read(1,1,1,1))[0][0]).toBe('3');
+    await menu('stock');
+    await pick();
+    const rule=dlg.getByTestId('stock-rule');
+    await rule.getByLabel('Остаток у источника').selectOption('#B');
+    await rule.getByLabel('Остаток у получателя').selectOption('#B');
+    await rule.getByLabel('Количество или уровень').fill('5');
+    await dlg.getByTestId('ok').click();
+    await until(async()=>(await read(1,1,1,1))[0][0]==='8');
+    const copy=join(dir,'После пополнения.xlsx');
+    await app.evaluate(({dialog},filePath)=>{
+      const prev=dialog.showSaveDialog;
+      dialog.showSaveDialog=async()=>{dialog.showSaveDialog=prev;return {canceled:false,filePath};};
+    },copy);
+    await menu('saveAs');
+    await until(async()=>readdirSync(dir).includes('После пополнения.xlsx'));
+    const check=new ExcelJS.Workbook();
+    await check.xlsx.readFile(copy);
+    expect(check.worksheets[0].getCell('B2').value).toBe(8);
+    await check.xlsx.readFile(join(dir,'Остатки 3.xlsx'));
+    expect(check.worksheets[0].getCell('B2').value).toBe(3);
+    await page.keyboard.press('Control+z');
+    await until(async()=>(await read(1,1,1,1))[0][0]==='3');
+    await app.evaluate(({BrowserWindow},f)=>BrowserWindow.getAllWindows()[0].webContents.send('open-path',f),copy);
+    await until(async()=>(await read(1,1,1,1))[0][0]==='8');
+    await menu('selective');
+    await page.getByTestId('selective').waitFor();
+    await page.keyboard.press('Escape');
+  });
   it('в окне не было ошибок JavaScript', () => {
     expect(pageErrors).toEqual([]);
   });
