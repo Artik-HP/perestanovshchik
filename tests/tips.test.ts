@@ -60,7 +60,7 @@ describe('Подсказки', () => {
   });
 
   it('тексты подсказок: нет лишней латиницы, у каждого текста есть название, нет пустых', () => {
-    const allowed = new Set(['Ctrl', 'Shift', 'Alt', 'Esc', 'Enter', 'Tab', 'Excel', 'CSV', 'OpenRouter', 'openrouter', 'xlsx']);
+    const allowed = new Set(['Ctrl', 'Shift', 'Alt', 'Esc', 'Enter', 'Tab', 'Excel', 'CSV', 'OpenRouter', 'openrouter', 'xlsx', 'mxl', 'ODF', 'PDF', 'Word', 'HTML', 'TXT']);
     const bad: string[] = [];
     for (const [k, v] of Object.entries(ru)) {
       if (!k.startsWith('tip.')) continue;

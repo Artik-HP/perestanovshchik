@@ -13,6 +13,13 @@ files:
   - out/**/*
   - package.json
   - "!**/*.map"
+  # Чтение PDF: нужны только сам pdf.js и его worker; отрисовка, шрифты и средство просмотра — нет.
+  - "!node_modules/@napi-rs/**"
+  - "!node_modules/pdfjs-dist/{build,cmaps,iccs,image_decoders,standard_fonts,types,wasm,web}/**"
+  - "!node_modules/pdfjs-dist/legacy/{image_decoders,web}/**"
+  - "!node_modules/pdfjs-dist/legacy/build/{pdf.mjs,pdf.worker.mjs,pdf.sandbox.mjs,pdf.sandbox.min.mjs}"
+  # SheetJS уже встроен в out/main (electron.vite.config.ts).
+  - "!node_modules/xlsx/**"
 
 extraResources:
   - from: resources/ai

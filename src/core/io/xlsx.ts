@@ -5,6 +5,7 @@ import type { RawCellContent } from 'hyperformula';
 import { cellKey, parseKey, parseRect, rectToA1, type Rect } from '../address';
 import { t } from '../i18n';
 import { emptyMeta, type CellMeta, type SheetMeta } from '../meta';
+import { cleanSheet, normalizePackage, resolvePart } from './package';
 import { protectText } from '../text';
 import { Workbook, type SheetInput } from '../workbook';
 import { parseSharedStrings, scanSheet, styleKey, unescapeXml, type ScannedSheet } from './fast-sheet';
@@ -19,7 +20,7 @@ export async function detectLosses(data: ArrayBuffer | Uint8Array): Promise<stri
   return lossesOf(await JSZip.loadAsync(data));
 }
 
-function lossesOf(zip: JSZip): string[] {
+async function lossesOf(zip: JSZip): Promise<string[]> {
   const files = Object.keys(zip.files);
   const count = (re: RegExp) => files.filter((f) => re.test(f)).length;
   const out: string[] = [];
@@ -32,7 +33,10 @@ function lossesOf(zip: JSZip): string[] {
   if (files.includes('xl/vbaProject.bin')) out.push(t('io.loss.vba'));
   if (images) out.push(t('io.loss.images', { n: images }));
   if (slicers) out.push(t('io.loss.slicers', { n: slicers }));
-  if (!charts && count(/^xl\/drawings\/drawing\d+\.xml$/) > images) out.push(t('io.loss.shapes'));
+  // 1С кладёт в каждый лист пустой рисунок — фигур в нём нет, предупреждать не о чем.
+  let drawings = 0;
+  for (const f of files) if (/^xl\/drawings\/drawing\d+\.xml$/.test(f) && /Anchor\b/.test(await zip.file(f)!.async('string'))) drawings++;
+  if (!charts && drawings > images) out.push(t('io.loss.shapes'));
   return out;
 }
 
@@ -84,14 +88,19 @@ function sheetExtras(ws: ExcelJS.Worksheet, meta: SheetMeta): void {
 const noteText = (n: ExcelJS.Cell['note']): string | undefined =>
   n === undefined ? undefined : typeof n === 'string' ? n : n.texts?.map((x) => x.text).join('');
 
-function finishBook(sheets: SheetInput[], book: ExcelJS.Workbook): Workbook {
+/** Имена ExcelJS → пары «имя, адрес»; имена из нескольких областей HyperFormula не поддерживает. */
+const namesOf = (book: ExcelJS.Workbook) =>
+  ((book.definedNames.model ?? []) as { name: string; ranges: string[] }[])
+    .filter((n) => n.ranges.length === 1)
+    .map((n) => ({ name: n.name, ref: n.ranges[0] }));
+
+export function buildBook(sheets: SheetInput[], names: { name: string; ref: string }[] = []): Workbook {
   if (sheets.length === 0) sheets.push({ name: t('io.defaultSheet'), cells: [] });
   const wb = Workbook.create(sheets);
   // Именованные диапазоны — в HyperFormula, тогда ссылки в них корректируются при перемещениях.
-  for (const dn of (book.definedNames.model ?? []) as { name: string; ranges: string[] }[]) {
-    if (dn.ranges.length !== 1) continue;
+  for (const dn of names) {
     try {
-      wb.hf.addNamedExpression(dn.name, `=${dn.ranges[0]}`);
+      wb.hf.addNamedExpression(dn.name, `=${dn.ref}`);
     } catch {
       /* имя не поддерживается HF — пропускаем, это попадёт в список ограничений */
     }
@@ -102,14 +111,21 @@ function finishBook(sheets: SheetInput[], book: ExcelJS.Workbook): Workbook {
 
 export async function readXlsx(data: ArrayBuffer | Uint8Array): Promise<{ wb: Workbook; losses: string[] }> {
   const zip = await JSZip.loadAsync(data);
-  const losses = lossesOf(zip);
+  const losses = await lossesOf(zip);
+  await normalizePackage(zip);
   let wb: Workbook | null = null;
   try {
     wb = await readXlsxFast(zip);
   } catch {
     wb = null; // необычный файл — читаем полным разбором ExcelJS
   }
-  return { wb: wb ?? (await readXlsxFull(data)), losses };
+  if (wb) return { wb, losses };
+  const plain = await JSZip.loadAsync(data);
+  await normalizePackage(plain);
+  for (const f of Object.keys(plain.files)) {
+    if (/^xl\/worksheets\/[^/]+\.xml$/.test(f)) plain.file(f, cleanSheet(await plain.file(f)!.async('string')));
+  }
+  return { wb: await readXlsxFull(await plain.generateAsync({ type: 'uint8array', compression: 'STORE' })), losses };
 }
 
 /** Полный разбор ExcelJS: медленно на больших файлах, но понимает всё, что понимает ExcelJS. */
@@ -141,21 +157,10 @@ export async function readXlsxFull(data: ArrayBuffer | Uint8Array): Promise<Work
     sheetExtras(ws, meta);
     sheets.push({ name: ws.name, cells, meta });
   });
-  return finishBook(sheets, book);
+  return buildBook(sheets, namesOf(book));
 }
 
 const MAX_SHEET_ROWS = 1_048_576;
-
-/** Путь внутри архива по ссылке из .rels (относительной или от корня). */
-function resolvePart(base: string, target: string): string {
-  if (target.startsWith('/')) return target.slice(1);
-  const parts = base.split('/').slice(0, -1);
-  for (const p of target.split('/')) {
-    if (p === '..') parts.pop();
-    else if (p !== '.') parts.push(p);
-  }
-  return parts.join('/');
-}
 
 async function rels(zip: JSZip, part: string): Promise<{ id: string; type: string; target: string }[]> {
   const i = part.lastIndexOf('/');
@@ -197,8 +202,9 @@ export async function readXlsxFast(zip: JSZip): Promise<Workbook | null> {
     const rel = wbRels.find((r) => r.id === rid);
     if (!rel || !rel.type.endsWith('/worksheet')) continue; // листы-диаграммы и т. п. ExcelJS тоже пропускает
     const path = resolvePart('xl/workbook.xml', rel.target);
-    const xml = await zip.file(path)?.async('string');
-    if (xml === undefined) return null;
+    const raw = await zip.file(path)?.async('string');
+    if (raw === undefined) return null;
+    const xml = cleanSheet(raw);
 
     // Ячейки со ссылками и примечаниями — их ExcelJS должен увидеть.
     const keep = new Set<number>();
@@ -273,7 +279,7 @@ export async function readXlsxFast(zip: JSZip): Promise<Workbook | null> {
     sheetExtras(ws, meta);
     sheets.push({ name: ws.name, cells: s.scan.cells, meta });
   });
-  return ok ? finishBook(sheets, book) : null;
+  return ok ? buildBook(sheets, namesOf(book)) : null;
 }
 
 function writeSheet(ws: ExcelJS.Worksheet, wb: Workbook, id: number, m: SheetMeta): void {

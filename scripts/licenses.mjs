@@ -26,6 +26,7 @@ const dirs = [];
 const visited = new Set();
 while (queue.length) {
   const [name, from] = queue.shift();
+  if (name.startsWith('@napi-rs/')) continue; // холст для pdf.js в сборку не входит (electron-builder.yml)
   const dir = locate(name, from);
   if (!dir || visited.has(dir)) continue;
   visited.add(dir);

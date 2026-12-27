@@ -5,6 +5,8 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   main: {
     build: {
+      // SheetJS встраивается: его таблицы кодировок (Excel 95) доступны только через import, а main собирается в CommonJS.
+      externalizeDeps: { exclude: ['xlsx'] },
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/main/index.ts'),

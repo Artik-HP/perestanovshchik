@@ -6,10 +6,11 @@ import { t } from '../i18n';
 import { emptyMeta } from '../meta';
 import { Workbook } from '../workbook';
 
-export type CsvEncoding = 'utf-8' | 'utf-8-bom' | 'windows-1251';
+export type CsvEncoding = 'utf-8' | 'utf-8-bom' | 'utf-16' | 'windows-1251';
 
 export function detectEncoding(bytes: Uint8Array): CsvEncoding {
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return 'utf-8-bom';
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16';
   try {
     new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     return 'utf-8';
@@ -20,19 +21,27 @@ export function detectEncoding(bytes: Uint8Array): CsvEncoding {
 
 export function decode(bytes: Uint8Array, enc: CsvEncoding): string {
   if (enc === 'windows-1251') return iconv.decode(Buffer.from(bytes), 'win1251');
+  if (enc === 'utf-16') return new TextDecoder('utf-16le').decode(bytes);
   return new TextDecoder('utf-8').decode(enc === 'utf-8-bom' ? bytes.subarray(3) : bytes);
 }
 
-/** Разделитель, который даёт одинаковое (и наибольшее) число полей в первых строках. */
+/**
+ * Разделитель, который чаще всего даёт одинаковое число полей в первых строках. Первая строка может
+ * быть заголовком отчёта без разделителей — так сохраняет текст 1С, — поэтому считаем по всем.
+ */
 export function detectDelimiter(text: string): string {
   const lines = text.split(/\r?\n/).filter((l) => l.length > 0).slice(0, 20);
   let best = ';';
   let bestScore = -1;
-  for (const d of [';', ',', '\t']) {
+  for (const d of ['\t', ';', ',']) {
     const counts = lines.map((l) => splitLine(l, d).length);
-    if (counts.length === 0 || counts[0] < 2) continue;
-    const consistent = counts.filter((c) => c === counts[0]).length;
-    const score = consistent * 1000 + counts[0];
+    const freq = new Map<number, number>();
+    for (const c of counts) if (c > 1) freq.set(c, (freq.get(c) ?? 0) + 1);
+    if (!freq.size) continue;
+    const [fields, consistent] = [...freq].reduce((a, b) => (b[1] > a[1] || (b[1] === a[1] && b[0] > a[0]) ? b : a));
+    // Запятые в тексте одной-двух строк — ещё не таблица.
+    if (d === ',' && consistent * 2 < lines.length) continue;
+    const score = consistent * 1000 + fields;
     if (score > bestScore) {
       bestScore = score;
       best = d;
@@ -79,7 +88,8 @@ export function parseCsv(text: string, d: string): string[][] {
   return rows;
 }
 
-const NUM_RU = /^-?\d{1,3}(?:[  ]\d{3})+(?:,\d+)?$|^-?\d+(?:,\d+)?$/;
+// Разделитель тысяч — пробел, неразрывный (так пишет 1С) или узкий неразрывный.
+const NUM_RU = /^-?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?$|^-?\d+(?:,\d+)?$/;
 const NUM_DOT = /^-?\d+\.\d+$/;
 const DATE_RU = /^(\d{2})\.(\d{2})\.(\d{4})$/;
 
@@ -88,7 +98,7 @@ export function convertValue(s: string, delimiter: string): { value: RawCellCont
   const v = s.trim();
   if (v === '') return { value: null };
   if (/^(?:0\d+|\d{16,})$/.test(v)) return { value: "'" + v };
-  if (NUM_RU.test(v)) return { value: Number(v.replace(/[  ]/g, '').replace(',', '.')) };
+  if (NUM_RU.test(v)) return { value: Number(v.replace(/[ \u00a0\u202f]/g, '').replace(',', '.')) };
   if (delimiter !== ',' && NUM_DOT.test(v)) return { value: Number(v) };
   const m = DATE_RU.exec(v);
   if (m) {
@@ -101,6 +111,14 @@ export function convertValue(s: string, delimiter: string): { value: RawCellCont
   return { value: v.startsWith('=') ? `'${v}` : s };
 }
 
+/** Вид числа, как он записан в тексте: «1 012,50» → #,##0.00. */
+export function numFmtOf(text: string): string | undefined {
+  const s = text.trim();
+  const decimals = /[.,](\d+)$/.exec(s)?.[1].length ?? 0;
+  const grouped = /\d\s\d/.test(s);
+  return decimals || grouped ? `${grouped ? '#,##0' : '0'}${decimals ? `.${'0'.repeat(decimals)}` : ''}` : undefined;
+}
+
 export function readCsv(bytes: Uint8Array, sheetName = t('io.defaultSheet')): { wb: Workbook; encoding: CsvEncoding; delimiter: string } {
   const encoding = detectEncoding(bytes);
   const text = decode(bytes, encoding);
@@ -110,7 +128,8 @@ export function readCsv(bytes: Uint8Array, sheetName = t('io.defaultSheet')): { 
   const cells = rows.map((row, r) =>
     row.map((s, c) => {
       const { value, date } = convertValue(s, delimiter);
-      if (date) meta.cells.set(cellKey(r, c), { style: { numFmt: 'dd.mm.yyyy' } });
+      const numFmt = date ? 'dd.mm.yyyy' : typeof value === 'number' ? numFmtOf(s) : undefined;
+      if (numFmt) meta.cells.set(cellKey(r, c), { style: { numFmt } });
       return value;
     }),
   );

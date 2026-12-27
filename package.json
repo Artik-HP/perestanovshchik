@@ -1,6 +1,6 @@
 {
   "name": "perestanovshchik",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Перестановщик таблиц — свободное перемещение данных в Excel-файлах",
   "scripts": {
     "test": "vitest run",
@@ -26,6 +26,8 @@
     "hyperformula": "3.5.0",
     "iconv-lite": "^0.7.3",
     "jszip": "^3.10.2",
+    "pdfjs-dist": "^6.5.438",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.6.7"
   },
   "devDependencies": {

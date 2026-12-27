@@ -6,6 +6,7 @@
 //   3) ключ — после «по»: «по артикулу», «по совпадению Артикула»; не назван — программа найдёт его сама;
 //   4) откуда и куда — по маркерам «из/с/от» и «в/на/для», в любом порядке; место — лист, файл или «магазин Т1»,
 //      название файла узнаётся по любому слову из имени («Т1» → sales-order-t1-20260923.xlsx).
+import { stripTableExt } from '../shared/formats';
 import type { ParseContext, ParseDoc } from './commands';
 import type { KeyFill, KeyColumns, SelectiveKeyOptions } from './key-schema';
 import { fold, norm, splitList, stemPhrase, unquote } from './words';
@@ -48,7 +49,7 @@ const HERE = /^(?:сюда(?:\s+же)?|(?:эт[а-яё]+|текущ[а-яё]+)(?
 const OTHER = /^(?:друг[а-яё]+|втор[а-яё]+|соседн[а-яё]+)\s+(?:лист[а-яё]*|файл[а-яё]*|книг[а-яё]*|магазин[а-яё]*|таблиц[а-яё]*|документ[а-яё]*)$/i;
 
 const tokens = (s: string) => fold(s).split(/[^a-z0-9а-яё]+/i).filter(Boolean);
-const baseName = (n: string) => n.replace(/\.(?:xlsx|xlsm|xls|csv)$/i, '');
+const baseName = (n: string) => stripTableExt(n);
 
 /** Главный лист файла: самый большой (в учебных выгрузках рядом с данными бывают маленькие служебные листы). */
 function mainSheet(d: ParseDoc, ctx: ParseContext): string {

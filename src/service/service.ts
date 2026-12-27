@@ -24,8 +24,9 @@ import { allExamples } from '../core/command-help';
 import { catalogRecipes, presetRecipes } from '../core/recipe-presets';
 import { recipeCalls, zRecipe, type Recipe } from '../core/recipes';
 import { q, t } from '../core/i18n';
-import { readCsv } from '../core/io/csv';
-import { readXlsx, writeXlsx } from '../core/io/xlsx';
+import { readTable, type OpenedBook } from '../core/io/open';
+import { writeXlsx } from '../core/io/xlsx';
+import { stripTableExt } from '../shared/formats';
 import { Workbook } from '../core/workbook';
 import { writeAtomic } from './files';
 import { captureWorkbook, RecoveryStore, restoreWorkbook } from './recovery';
@@ -138,25 +139,14 @@ export class CoreService implements CoreApi {
     } catch (e) {
       throw new OpError('fileRead', { details: (e as Error).message });
     }
-    const notes: string[] = [];
-    let wb: Workbook;
-    let losses: string[] = [];
-    if (ext === '.xlsx' || ext === '.xlsm') {
-      try {
-        ({ wb, losses } = await readXlsx(bytes));
-      } catch (e) {
-        throw new OpError('fileRead', { details: (e as Error).message });
-      }
-    } else if (ext === '.csv' || ext === '.txt') {
-      const r = readCsv(bytes, basename(path, ext).slice(0, 31));
-      wb = r.wb;
-      const delim = r.delimiter === ';' ? 'semicolon' : r.delimiter === ',' ? 'comma' : 'tab';
-      notes.push(t('io.csvInfo', { enc: t(`enc.${r.encoding}`), delim: t(`delim.${delim}`) }));
-    } else if (ext === '.xls') {
-      throw new OpError('xlsNotSupported');
-    } else {
-      throw new OpError('unsupportedFile', { ext });
+    let book: OpenedBook;
+    try {
+      book = await readTable(bytes, basename(path, extname(path)), ext);
+    } catch (e) {
+      if (e instanceof OpError) throw e;
+      throw new OpError('fileRead', { details: (e as Error).message });
     }
+    const { wb, losses, notes } = book;
     const id = `doc${++this.seq}`;
     const doc: Doc = { id, path, name: basename(path), wb, h: new History(wb), losses, notes, version: 1, savedAt: null };
     this.docs.set(id, doc);
@@ -914,8 +904,8 @@ export class CoreService implements CoreApi {
   /** Файл по названию от ИИ: точное имя (с расширением или без), иначе — по части имени, как в командах. */
   private fileByName(name: string, current: Doc): Doc {
     const docs = [...this.docs.values()];
-    const n = norm(name.replace(/\.(?:xlsx|xlsm|xls|csv)$/i, ''));
-    const exact = docs.filter((x) => norm(x.name.replace(/\.(?:xlsx|xlsm|xls|csv)$/i, '')) === n);
+    const n = norm(stripTableExt(name));
+    const exact = docs.filter((x) => norm(stripTableExt(x.name)) === n);
     if (exact.length === 1) return exact[0];
     const parsed = this.parseDocs(current);
     const place = exact.length === 0 ? resolvePlace(name, { sheet: '', headers: [], sheets: [], docs: parsed }, parsed) : null;
@@ -1225,6 +1215,8 @@ export class CoreService implements CoreApi {
     return this.queueFile(async () => {
       const d = this.get(docId);
       const revision = this.revision(d);
+      // Программа пишет только xlsx: содержимое xlsx под именем .xls или .mxl не откроет ни Excel, ни 1С.
+      if (extname(path).toLowerCase() !== '.xlsx') throw new OpError('saveExtension');
       try {
         const data = await writeXlsx(d.wb);
         await writeAtomic(path, data, () => this.backupExisting(path));

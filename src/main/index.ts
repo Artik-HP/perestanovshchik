@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { BrowserWindow, MessageChannelMain, app, dialog, ipcMain, utilityProcess, type UtilityProcess } from 'electron';
 import { t } from '../core/i18n';
 import type { CoreApi } from '../service/types';
+import { TABLE_EXTENSIONS, isTableFile } from '../shared/formats';
 import { registerAi } from './ai';
 import { coreClient } from './core-client';
 import { buildMenu } from './menu';
@@ -51,7 +52,7 @@ function startCore(): UtilityProcess {
 function startupFile(): string | undefined {
   if (process.env.PEREST_OPEN) return process.env.PEREST_OPEN;
   const args = process.argv.slice(app.isPackaged ? 1 : 2);
-  return args.find((a) => /\.(xlsx|xlsm|xls|csv)$/i.test(a));
+  return args.find(isTableFile);
 }
 
 function createWindow(): BrowserWindow {
@@ -128,7 +129,7 @@ ipcMain.handle('dialog:open', async (e) => {
     title: t('dialog.openTitle'),
     properties: ['openFile', 'multiSelections'],
     filters: [
-      { name: t('dialog.filterTables'), extensions: ['xlsx', 'xlsm', 'xls', 'csv'] },
+      { name: t('dialog.filterTables'), extensions: [...TABLE_EXTENSIONS] },
       { name: t('dialog.filterAll'), extensions: ['*'] },
     ],
   });
