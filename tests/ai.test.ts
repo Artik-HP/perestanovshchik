@@ -47,7 +47,7 @@ function client(o: Partial<ConstructorParameters<typeof OpenRouterClient>[0]> = 
   return new OpenRouterClient({ baseUrl: url, apiKey: KEY, appUrl: 'app://perestanovshchik', appTitle: 'Perestanovshchik tablits', sleep: async () => {}, ...o });
 }
 
-function run(d: DocInfo, text: string, o: { params?: string[]; samples?: number; plan?: boolean; sheet?: number; signal?: AbortSignal; c?: OpenRouterClient } = {}): Promise<CommandResult> {
+function run(d: DocInfo, text: string, o: { strong?: boolean; recent?: string[]; params?: string[]; samples?: number; plan?: boolean; sheet?: number; signal?: AbortSignal; c?: OpenRouterClient } = {}): Promise<CommandResult> {
   const c = o.c ?? client();
   return aiCommand(
     {
@@ -59,6 +59,8 @@ function run(d: DocInfo, text: string, o: { params?: string[]; samples?: number;
       maxTokens: 4000,
       systemPrompt: PROMPT,
       signal: o.signal,
+      strong: o.strong ? { model: 'mock/strong', modelParams: [] } : undefined,
+      recent: o.recent,
     },
     { docId: d.docId, sheet: o.sheet ?? d.sheets[0].id, text, plan: o.plan },
   );
@@ -129,6 +131,48 @@ describe('Критерий 14: три шага, третий с несущест
       expect.stringMatching(/^Ошибка: Столбец «Скидка» не найден/),
     ]);
     expect(r.ok === false && 'ai' in r && r.ai?.cost).toBeCloseTo(0.003);
+  });
+
+  it('резервная модель: выполняет то, с чем основная не справилась, стоимость общая', async () => {
+    const d = await open(ROWS);
+    for (let i = 0; i <= MAX_RETRIES; i++) mock.replies.push(toolReply(plan, 0.001));
+    mock.replies.push(toolReply([['moveColumns', { columns: ['Сумма'], target: 'start' }]], 0.02, 'mock/strong'));
+    const r = await run(d, 'сделай отчёт', { strong: true });
+    expect(r).toMatchObject({ ok: true, ai: { model: 'mock/strong' } });
+    expect(r.ok && r.ai?.cost).toBeCloseTo(0.023);
+    expect(mock.chats.map((c) => c.json!.model)).toEqual(['mock/model', 'mock/model', 'mock/model', 'mock/strong']);
+    expect(cells(d)[0]).toEqual(['Сумма', 'Товар', 'Цена', 'Количество']);
+  });
+
+  it('резервная модель: недоступная основная — да; ключ, деньги и отказ — нет', async () => {
+    const d = await open(ROWS);
+    mock.replies.push({ status: 404, body: { error: { code: 404, message: 'No endpoints found' } } }, toolReply([['moveColumns', { columns: ['Сумма'], target: 'start' }]]));
+    expect(await run(d, 'сделай', { strong: true })).toMatchObject({ ok: true });
+    for (const status of [401, 402]) {
+      mock.reset();
+      mock.replies.push({ status, body: { error: { code: status, message: 'x' } } });
+      expect(await run(d, 'сделай', { strong: true })).toMatchObject({ ok: false, kind: 'ai' });
+      expect(mock.chats, String(status)).toHaveLength(1);
+    }
+    mock.reset();
+    mock.replies.push(textReply('Удалять данные нельзя.'));
+    expect(await run(d, 'удали всё', { strong: true })).toMatchObject({ ok: false, code: 'noAction' });
+    expect(mock.chats).toHaveLength(1);
+  });
+
+  it('резервная тоже не помогла — сообщение основной, таблица прежняя', async () => {
+    const d = await open(ROWS);
+    for (let i = 0; i <= MAX_RETRIES; i++) mock.replies.push(toolReply(plan, 0.001));
+    mock.replies.push({ status: 402, body: { error: { code: 402, message: 'x' } } });
+    expect(await run(d, 'сделай отчёт', { strong: true })).toMatchObject({ ok: false, kind: 'ai', code: 'failed' });
+    expect(cells(d)).toEqual(ROWS);
+  });
+
+  it('прошлые команды уходят в запрос — «то же самое с Суммой» понятно', async () => {
+    const d = await open(ROWS);
+    mock.replies.push(toolReply([['moveColumns', { columns: ['Сумма'], target: 'start' }]]));
+    await run(d, 'то же самое с суммой', { recent: ['цену подальше'] });
+    expect(JSON.stringify(mock.chats[0].json!.messages)).toContain('цену подальше');
   });
 
   it('модель исправилась со второго раза — выполняется исправленный план', async () => {

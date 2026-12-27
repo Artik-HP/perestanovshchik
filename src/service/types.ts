@@ -262,7 +262,8 @@ export interface CommandOptions {
 }
 
 /** Кем распознана команда: встроенный разборщик, рецепт или ИИ. */
-export type CommandBy = 'builtin' | 'recipe' | 'ai';
+/** phrase — команда выполнена по словам, которым пользователь научил программу. */
+export type CommandBy = 'builtin' | 'recipe' | 'phrase' | 'ai';
 
 /** Для журнала: какая модель ответила и сколько стоила команда (если OpenRouter вернул). */
 export interface AiUsage {
@@ -274,13 +275,26 @@ export type CommandResult =
   | { ok: false; kind: 'workshop'; action: 'reconcile' | 'lastReport' | 'transferByKey' | 'selective'; from?: KeyTransferOptions['from']; to?: KeyTransferOptions['to']; filter?: ReportFilter; preset?: Partial<KeyTransferOptions> }
   | { ok: true; report: ReportDTO; doc: DocInfo; /** Другие файлы, которые тоже изменились (перенос между файлами). */ docs?: DocInfo[]; by: CommandBy; ai?: AiUsage }
   /** Встроенный разборщик не понял команду. */
-  | { ok: false; kind: 'unknown'; message: string; example: string }
+  | { ok: false; kind: 'unknown'; message: string; example: string; /** Команда после подстановки своих слов — её и получит ИИ. */ text?: string }
+  /** Программа ответила, таблицу не меняла: «запомнила вашу команду». */
+  | { ok: false; kind: 'info'; message: string }
+  /** Команда самой программе («отмени», «сохрани»): окно выполняет пункт меню cmd. */
+  | { ok: false; kind: 'ui'; cmd: string }
   /** calls — что пытались выполнить: после ответа на уточняющий вопрос их выполняют заново. */
   | { ok: false; kind: 'error'; error: ErrorDTO; calls?: OpCallDTO[]; ai?: AiUsage }
   /** transfer — перенос между файлами: его выполняют окном переноса, а не списком вызовов (calls пуст). */
   | { ok: false; kind: 'plan'; steps: string[]; calls: OpCallDTO[]; by: CommandBy; ai?: AiUsage; transfer?: KeyTransferOptions }
   /** ИИ не помог: нет сети, ключа, денег, модель не справилась… Ничего не изменено. */
   | { ok: false; kind: 'ai'; message: string; code?: string; ai?: AiUsage };
+
+/** Своя фраза: команда целиком или слово-замена; steps — выученные у ИИ готовые шаги. */
+export interface PhraseDTO {
+  phrase: string;
+  kind: 'command' | 'word';
+  command: string;
+  steps?: RecipeStepDTO[];
+  created: string;
+}
 
 export interface HistoryItem {
   label: string;
@@ -320,7 +334,12 @@ export interface CoreApi {
   /** Команда обычными словами — встроенный разборщик (ИИ — этап 5). */
   command(docId: string, opts: CommandOptions): Promise<CommandResult>;
   /** Подсказки для строки команд: заголовки текущего листа и имена листов. */
-  completions(docId: string, sheet: number): Promise<{ columns: string[]; sheets: string[]; recipes: string[] }>;
+  completions(docId: string, sheet: number): Promise<{ columns: string[]; sheets: string[]; recipes: string[]; phrases: string[] }>;
+  /** Свои слова и команды. */
+  listPhrases(): Promise<PhraseDTO[]>;
+  /** Сохраняет фразу (oldPhrase — прежнее написание при изменении). */
+  savePhrase(phrase: Omit<PhraseDTO, 'created'> & { created?: string }, oldPhrase?: string): Promise<PhraseDTO[]>;
+  deletePhrase(phrase: string): Promise<PhraseDTO[]>;
   listRecipes(): Promise<RecipeDTO[]>;
   /** Сохраняет рецепт (с тем же именем — заменяет). */
   saveRecipe(recipe: RecipeDTO, oldName?: string): Promise<RecipeDTO[]>;

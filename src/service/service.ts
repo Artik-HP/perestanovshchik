@@ -16,11 +16,13 @@ import { movedKeyCells, planKeyTransfer, readSourceTable, type Reconciliation, t
 import { reconciliationXlsx, reviewLine, selected, type ReportInput } from '../core/io/reconciliation';
 import { OPERATIONS, publicOp, toolDefinitions } from '../core/ops/registry';
 import { buildClip, countDependents, freeSheetName } from '../core/transfer';
-import { closestExample, parseLocal, type ParseDoc } from '../core/commands';
+import { closestExample, parseCommand, parseLocal, type ParseDoc } from '../core/commands';
 import { findMissingPlace, resolvePlace, type ParsedTransfer } from '../core/free-transfer';
 import { TRANSFER_TOOL, transferToolDefinition, zAiTransfer, type AiTransferParams } from '../core/ai-transfer';
 import { norm } from '../core/words';
 import { allExamples } from '../core/command-help';
+import { checkPhrase, expandPhrases, samePhrase, teaching, zPhrase, type Expanded, type Phrase } from '../core/phrases';
+import { uiCommand } from '../core/ui-words';
 import { catalogRecipes, presetRecipes } from '../core/recipe-presets';
 import { recipeCalls, zRecipe, type Recipe } from '../core/recipes';
 import { q, t } from '../core/i18n';
@@ -49,6 +51,7 @@ import type {
   CommandOptions,
   CommandResult,
   OpCallDTO,
+  PhraseDTO,
   RecipeDTO,
   TransferOptions,
   TransferResult,
@@ -86,6 +89,8 @@ export class CoreService implements CoreApi {
   private completed = new Set<string>();
   private lastTransfer?: { sourceEntry:HistoryEntry|null; options: KeyTransferOptions; report: ReportInput; entry: HistoryEntry };
   private recipes: Recipe[] | null = null;
+  private phrases: Phrase[] | null = null;
+  private phraseQueue: Promise<unknown> = Promise.resolve();
   private recipeQueue: Promise<unknown> = Promise.resolve();
   private fileQueue: Promise<unknown> = Promise.resolve();
   private readonly recovery: RecoveryStore;
@@ -96,6 +101,8 @@ export class CoreService implements CoreApi {
     private readonly recipesFile = join(dirname(backupDir), 'recipes.json'),
     /** Первый запуск (файла рецептов ещё нет) — положить рецепты-образцы. */
     private readonly seedPresets = false,
+    /** Свои слова и команды — рядом с рецептами. */
+    private readonly phrasesFile = join(dirname(recipesFile), 'phrases.json'),
   ) {
     this.recovery = new RecoveryStore(join(dirname(backupDir), 'recovery'));
   }
@@ -729,20 +736,140 @@ export class CoreService implements CoreApi {
 
   // ───────── команды ─────────
 
+  /**
+   * Команда пользователя. Порядок: «запомни…»/«забудь…» → свои слова → действия самой программы
+   * («отмени», «сохрани») → встроенный разбор. Свои слова раньше встроенных: пользователь главнее.
+   */
   async command(docId: string, o: CommandOptions): Promise<CommandResult> {
     const d = this.get(docId);
+    try {
+      const lesson = teaching(o.text);
+      if (lesson) return { ok: false, kind: 'info', message: await this.learn(d, o.sheet, lesson) };
+      // Испорченный файл фраз не должен останавливать обычные команды: о нём скажет окно «Мои слова».
+      const known = await this.listPhrases().catch(() => [] as PhraseDTO[]);
+      if (this.docs.get(d.id) !== d) throw new OpError('docNotFound');
+      const headers = d.wb.hasHeader(o.sheet) ? d.wb.headers(o.sheet) : [];
+      // Слово, которое означает название столбца, подставляется в кавычках: в названии могут быть «и» и запятые.
+      const phrases = known.map((p) => (p.kind === 'word' && headers.some((h) => h && norm(h) === norm(p.command)) ? { ...p, command: `«${p.command}»` } : p));
+      const { parts, used } = expandPhrases(o.text, phrases as Phrase[]);
+      const first = parts[0];
+      if (parts.length === 1 && first && 'text' in first) {
+        const cmd = uiCommand(first.text);
+        if (cmd) return { ok: false, kind: 'ui', cmd };
+        const r = await this.runText(docId, o, first.text);
+        if (!used) return r;
+        if (!r.ok && r.kind === 'unknown') return { ...r, text: first.text };
+        return 'by' in r ? { ...r, by: 'phrase' } : r;
+      }
+      return this.runParts(d, o, parts);
+    } catch (e) {
+      return { ok: false, kind: 'error', error: errorDTO(e) };
+    }
+  }
+
+  /** Команда, часть которой — готовые шаги (выученные у ИИ): всё выполняется одним действием. */
+  private runParts(d: Doc, o: CommandOptions, parts: Expanded[]): CommandResult {
+    const sheet = d.wb.sheetName(o.sheet);
+    const calls: OpCallDTO[] = [];
+    for (const p of parts) {
+      if ('steps' in p) {
+        calls.push(...recipeCalls({ name: p.phrase, created: '', steps: p.steps.map((s) => ({ op: s.op, params: s.params, description: s.description })) }, sheet));
+        continue;
+      }
+      const parsed = parseCommand(p.text, this.parseContext(d, o));
+      if (parsed.kind !== 'calls') {
+        const example = closestExample(p.text, allExamples());
+        return { ok: false, kind: 'unknown', message: t('command.notUnderstood', { example }), example };
+      }
+      calls.push(...parsed.calls);
+    }
+    return this.runCalls(d, o.text, calls, 'phrase', o.plan);
+  }
+
+  private async learn(d: Doc, sheet: number, lesson: NonNullable<ReturnType<typeof teaching>>): Promise<string> {
+    if (lesson.action === 'forget') {
+      if (!(await this.listPhrases()).some((p) => samePhrase(p.phrase, lesson.phrase))) throw new OpError('phraseNotFound', { name: lesson.phrase });
+      await this.deletePhrase(lesson.phrase);
+      return t('phrase.forgotten', { name: lesson.phrase });
+    }
+    const p = lesson.phrase;
+    await this.savePhrase(p);
+    const text = t(p.kind === 'word' ? 'phrase.learnedWord' : 'phrase.learned', { name: p.phrase, command: p.command });
+    if (p.kind === 'word' || p.command.includes('{')) return text;
+    // Сразу говорим, поймёт ли программа эту команду сама, — а не когда пользователь на неё понадеется.
+    const check = await this.command(d.id, { sheet, text: p.phrase, plan: true });
+    return !check.ok && check.kind === 'unknown' ? `${text} ${t('phrase.needsAi')}` : text;
+  }
+
+  // ───────── свои слова и команды ─────────
+
+  private queuePhrase<T>(op: () => Promise<T>): Promise<T> {
+    const result = this.phraseQueue.then(op);
+    this.phraseQueue = result.catch(() => undefined);
+    return result;
+  }
+
+  private async loadPhrases(): Promise<Phrase[]> {
+    if (this.phrases) return this.phrases;
+    try {
+      this.phrases = zPhrase.array().parse(JSON.parse(await readFile(this.phrasesFile, 'utf-8')));
+    } catch (e) {
+      // Непрочитанный файл не перезаписываем: в нём могут быть фразы пользователя.
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new OpError('phraseStoreRead', { path: this.phrasesFile });
+      this.phrases = [];
+    }
+    return this.phrases;
+  }
+
+  private async storePhrases(list: Phrase[]): Promise<PhraseDTO[]> {
+    await mkdir(dirname(this.phrasesFile), { recursive: true });
+    await writeAtomic(this.phrasesFile, JSON.stringify(list, null, 2));
+    this.phrases = list;
+    return list as PhraseDTO[];
+  }
+
+  async listPhrases(): Promise<PhraseDTO[]> {
+    return this.queuePhrase(async () => (await this.loadPhrases()) as PhraseDTO[]);
+  }
+
+  async savePhrase(phrase: Omit<PhraseDTO, 'created'> & { created?: string }, oldPhrase?: string): Promise<PhraseDTO[]> {
+    const r = zPhrase.safeParse(phrase);
+    if (!r.success) throw new OpError('phraseEmpty');
+    checkPhrase(r.data);
+    for (const step of r.data.steps ?? []) publicOp(step.op);
+    return this.queuePhrase(async () => {
+      const list = await this.loadPhrases();
+      const next = [...list.filter((x) => !samePhrase(x.phrase, r.data.phrase) && !(oldPhrase && samePhrase(x.phrase, oldPhrase))), r.data];
+      // Фразы, вызывающие друг друга по кругу, сохранять нельзя: команда никогда не выполнится.
+      if (r.data.kind === 'command' && !r.data.steps?.length) expandPhrases(r.data.phrase.replace(/[{}]/g, ''), next);
+      return this.storePhrases(next);
+    });
+  }
+
+  async deletePhrase(phrase: string): Promise<PhraseDTO[]> {
+    return this.queuePhrase(async () => this.storePhrases((await this.loadPhrases()).filter((x) => !samePhrase(x.phrase, phrase))));
+  }
+
+  private parseContext(d: Doc, o: CommandOptions) {
     const wb = d.wb;
-    const sheetName = wb.sheetName(o.sheet);
-    if (o.requestId && this.completed.has(o.requestId)) return {ok:false, kind:'error',error:errorDTO(new OpError('alreadyApplied'))};
-    const ctx = {
-      sheet: sheetName,
+    return {
+      sheet: wb.sheetName(o.sheet),
       headers: wb.hasHeader(o.sheet) ? wb.headers(o.sheet) : [],
       sheets: wb.sheetNames(),
       ...wb.size(o.sheet),
       selection: o.selection,
       docs: this.parseDocs(d),
     };
-    const parsed=parseLocal(o.text,ctx);
+  }
+
+  /** Встроенный разбор и выполнение. text — команда после подстановки своих слов; в историю идёт o.text. */
+  private async runText(docId: string, o: CommandOptions, text: string): Promise<CommandResult> {
+    const d = this.get(docId);
+    const wb = d.wb;
+    const sheetName = wb.sheetName(o.sheet);
+    if (o.requestId && this.completed.has(o.requestId)) return {ok:false, kind:'error',error:errorDTO(new OpError('alreadyApplied'))};
+    const ctx = this.parseContext(d, o);
+    const parsed=parseLocal(text,ctx);
     try {
       const shop=parsed.kind==='shop'?parsed.action:null;
       const place=(p:{docId:string;sheet:string})=>({docId:p.docId,sheet:this.get(p.docId).wb.sheetId(p.sheet)});
@@ -795,8 +922,8 @@ export class CoreService implements CoreApi {
     if(parsed.kind==='shop')throw new OpError('noMatches');
     if (parsed.kind === 'unknown') {
       const examples = allExamples();
-      const example = closestExample(o.text, examples);
-      const missing = findMissingPlace(o.text, { sheet: sheetName, headers: [], sheets: wb.sheetNames(), docs: this.parseDocs(d) });
+      const example = closestExample(text, examples);
+      const missing = findMissingPlace(text, { sheet: sheetName, headers: [], sheets: wb.sheetNames(), docs: this.parseDocs(d) });
       if (missing) {
         const files = [...this.docs.values()].map((x) => q(x.name)).join(', ');
         return { ok: false, kind: 'unknown', message: t('command.noPlace', { name: missing, files, sheets: wb.sheetNames().map(q).join(', '), example }), example };
@@ -985,7 +1112,7 @@ export class CoreService implements CoreApi {
   }
 
   /** Выполняет вызовы команды: сразу, одной транзакцией, без вопросов о затирании. */
-  private runCalls(d: Doc, label: string, calls: OpCallDTO[], by: 'builtin' | 'recipe', plan?: boolean): CommandResult {
+  private runCalls(d: Doc, label: string, calls: OpCallDTO[], by: 'builtin' | 'recipe' | 'phrase', plan?: boolean): CommandResult {
     try {
       if (plan) return { ok: false, kind: 'plan', steps: d.h.dryRun(calls, { mergePolicy: 'expand' }), calls, by };
       if (calls.length === 1 && calls[0].op === 'transferByKey') {
@@ -1008,6 +1135,7 @@ export class CoreService implements CoreApi {
       columns: wb.hasHeader(sheet) ? wb.headers(sheet).filter(Boolean) : [],
       sheets: wb.sheetNames(),
       recipes: (await this.listRecipes()).map((r) => r.name),
+      phrases: (await this.listPhrases().catch(() => [])).filter((p) => p.kind === 'command').map((p) => p.phrase),
     };
   }
 

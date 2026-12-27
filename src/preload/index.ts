@@ -1,7 +1,7 @@
 // Мост между окном и главным процессом. В окно попадает только узкий набор функций.
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { CommandResult } from '../service/types';
-import type { AiCommandRequest, AiKeyCheck, AiModelView, AiSettingsPatch, AiSettingsView } from '../shared/ai';
+import type { AiCommandRequest, AiConnectResult, AiKeyCheck, AiModelView, AiSettingsPatch, AiSettingsView } from '../shared/ai';
 
 // Порт к процессу ядра передаём в окно через postMessage (MessagePort нельзя отдать через contextBridge).
 ipcRenderer.on('core-port', (e) => {
@@ -43,6 +43,9 @@ const api = {
     setSettings: (p: AiSettingsPatch): Promise<AiSettingsView> => ipcRenderer.invoke('ai:setSettings', p),
     setKey: (key: string | null): Promise<AiSettingsView> => ipcRenderer.invoke('ai:setKey', key),
     checkKey: (): Promise<AiKeyCheck> => ipcRenderer.invoke('ai:checkKey'),
+    /** Проверить ключ, сохранить и включить ИИ (согласие дано в окне). null — уже сохранённый ключ. */
+    connect: (key: string | null): Promise<AiConnectResult> => ipcRenderer.invoke('ai:connect', key),
+    openKeysPage: (): Promise<void> => ipcRenderer.invoke('ai:openKeysPage'),
     models: (): Promise<{ ok: true; models: AiModelView[] } | { ok: false; message: string }> => ipcRenderer.invoke('ai:models'),
     command: (req: AiCommandRequest): Promise<CommandResult> => ipcRenderer.invoke('ai:command', req),
     cancel: (): Promise<void> => ipcRenderer.invoke('ai:cancel'),

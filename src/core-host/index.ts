@@ -8,7 +8,7 @@ const methods = new Set<string>([
   'transfer', 'keyTransfer', 'keyPreview', 'exportKeyReport', 'conditionToNewFile', 'command', 'completions', 'listRecipes',
   'saveRecipe', 'deleteRecipe', 'aiContext', 'aiTools', 'checkCalls', 'aiTransfer', 'runRecipe',
   'exportRecipes', 'importRecipes', 'addPresetRecipes', 'history', 'suggestSavePath', 'save',
-  'checkpoint', 'recoveryList', 'restoreRecovery',
+  'listPhrases', 'savePhrase', 'deletePhrase', 'checkpoint', 'recoveryList', 'restoreRecovery',
 ] satisfies (keyof CoreApi)[]);
 
 let service: CoreService | null = null;

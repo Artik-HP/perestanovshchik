@@ -17,6 +17,7 @@ export interface AiDraft {
   model: string;
   modelParams?: string[];
   sampleRows: SampleRows;
+  strong: boolean;
 }
 
 /** Раздел «ИИ» окна настроек. draft — то, что применится по «Применить». */
@@ -214,6 +215,13 @@ export function AiSettingsSection({
         </ul>
       )}
 
+      <label className="form-row" data-tip="ai.strong">
+        <input type="checkbox" data-testid="ai-strong" checked={draft.strong} onChange={(e) => onDraft({ ...draft, strong: e.target.checked })} />
+        {t('ai.settings.strong', { model: view.strongModel })}
+        <HelpDot id="ai.strong" />
+      </label>
+      <p className="hint">{t('ai.settings.strongHint')}</p>
+
       <label className="form-row">
         <span className="form-label">{t('ai.settings.samples')}</span>
         <select data-testid="ai-samples" data-tip="ai.samples" value={draft.sampleRows} onChange={(e) => onDraft({ ...draft, sampleRows: Number(e.target.value) as SampleRows })}>
@@ -235,5 +243,6 @@ export function aiPatch(view: AiSettingsView, d: AiDraft): AiSettingsPatch {
     if (d.modelParams) p.modelParams = d.modelParams;
   }
   if (d.enabled !== view.enabled) p.enabled = d.enabled;
+  if (d.strong !== view.strong) p.strong = d.strong;
   return p;
 }

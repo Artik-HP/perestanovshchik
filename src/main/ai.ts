@@ -6,15 +6,17 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { app, ipcMain, safeStorage } from 'electron';
+import { app, ipcMain, safeStorage, shell } from 'electron';
 import { aiCommand } from '../ai/command';
 import { AiError, OpenRouterClient, type ModelEntry } from '../ai/openrouter';
 import { t } from '../core/i18n';
 import type { CommandResult, CoreApi } from '../service/types';
-import type { AiCommandRequest, AiKeyCheck, AiSettingsPatch, AiSettingsView, SampleRows } from '../shared/ai';
+import type { AiCommandRequest, AiConnectResult, AiKeyCheck, AiSettingsPatch, AiSettingsView, SampleRows } from '../shared/ai';
 
 interface Defaults {
   model: string;
+  /** Резервная модель для команд, с которыми основная не справилась. */
+  strongModel: string;
   baseUrl: string;
   maxTokens: number;
   timeoutMs: number;
@@ -28,7 +30,14 @@ interface Stored {
   modelParams: string[];
   sampleRows: SampleRows;
   consent: boolean;
+  strong: boolean;
+  strongParams: string[];
 }
+
+/** Страница ключей. Адрес постоянный: окно не может попросить открыть что-то другое. */
+const KEYS_PAGE = 'https://openrouter.ai/settings/keys';
+/** Сколько прошлых команд ИИ напоминать модели. */
+const RECENT = 3;
 
 /**
  * Папка resources/ai: рядом с программой после установки, в корне проекта при разработке
@@ -49,11 +58,13 @@ export function registerAi(core: () => CoreApi): void {
   const settingsFile = join(app.getPath('userData'), 'ai-settings.json');
   const keyFile = join(app.getPath('userData'), 'openrouter.key');
   let current: AbortController | null = null;
+  const recent = new Map<string, string[]>();
 
-  const fresh = (): Stored => ({ enabled: false, model: defaults.model, modelParams: [], sampleRows: 0, consent: false });
+  const fresh = (): Stored => ({ enabled: false, model: defaults.model, modelParams: [], sampleRows: 0, consent: false, strong: true, strongParams: [] });
   let stored: Stored = fresh();
   try {
-    stored = { ...fresh(), ...(JSON.parse(readFileSync(settingsFile, 'utf-8')) as Partial<Stored>) };
+    // Настройки прошлой версии: резервная модель дороже, сама собой она у пользователя не включается.
+    stored = { ...fresh(), strong: false, ...(JSON.parse(readFileSync(settingsFile, 'utf-8')) as Partial<Stored>) };
   } catch {
     // первого запуска нет файла — значения по умолчанию
   }
@@ -97,6 +108,8 @@ export function registerAi(core: () => CoreApi): void {
     enabled: stored.enabled && hasKey() && stored.consent,
     model: stored.model,
     defaultModel: defaults.model,
+    strong: stored.strong,
+    strongModel: defaults.strongModel,
     sampleRows: stored.sampleRows,
     consent: stored.consent,
     hasKey: hasKey(),
@@ -122,9 +135,17 @@ export function registerAi(core: () => CoreApi): void {
       stored.modelParams = p.modelParams ?? [];
     } else if (p.modelParams) stored.modelParams = p.modelParams;
     if (p.sampleRows !== undefined) stored.sampleRows = p.sampleRows;
+    if (p.strong !== undefined) stored.strong = p.strong;
     await save();
     return view();
   });
+
+  const storeKey = async (key: string) => {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error(t('ai.err.noEncryption'));
+    await mkdir(app.getPath('userData'), { recursive: true });
+    await writeFile(keyFile, safeStorage.encryptString(key.trim()));
+    keyReadable = true;
+  };
 
   ipcMain.handle('ai:setKey', async (_e, key: string | null) => {
     if (key === null || !key.trim()) {
@@ -134,22 +155,39 @@ export function registerAi(core: () => CoreApi): void {
       await save();
       return view();
     }
-    if (!safeStorage.isEncryptionAvailable()) throw new Error(t('ai.err.noEncryption'));
-    await mkdir(app.getPath('userData'), { recursive: true });
-    await writeFile(keyFile, safeStorage.encryptString(key.trim()));
-    keyReadable = true;
+    await storeKey(key);
     return view();
   });
 
-  ipcMain.handle('ai:checkKey', async (): Promise<AiKeyCheck> => {
+  const checkKey = async (key: string | undefined): Promise<AiKeyCheck> => {
     try {
-      const k = await client(await readKey()).keyInfo();
+      const k = await client(key).keyInfo();
       const money = (v: number | null) => (v === null ? t('ai.key.unlimited') : `$${v.toFixed(2)}`);
       return { ok: true, message: t('ai.key.ok', { label: k.label || '—', usage: `$${(k.usage ?? 0).toFixed(4)}`, remaining: money(k.limitRemaining) }) };
     } catch (e) {
       return { ok: false, message: e instanceof AiError ? e.message : t('ai.err.server') };
     }
+  };
+
+  ipcMain.handle('ai:checkKey', async () => checkKey(await readKey()));
+
+  // Окно «Подключить ИИ»: ключ сохраняется, только если OpenRouter его принял. null — взять сохранённый.
+  ipcMain.handle('ai:connect', async (_e, key: string | null): Promise<AiConnectResult> => {
+    const typed = key?.trim();
+    const r = await checkKey(typed || (await readKey()));
+    if (!r.ok) return { ...r, view: view() };
+    try {
+      if (typed && !process.env.OPENROUTER_API_KEY) await storeKey(typed);
+    } catch (e) {
+      return { ok: false, message: (e as Error).message, view: view() };
+    }
+    stored.consent = true;
+    stored.enabled = true;
+    await save();
+    return { ...r, view: view() };
   });
+
+  ipcMain.handle('ai:openKeysPage', () => shell.openExternal(KEYS_PAGE));
 
   let modelsCache: ModelEntry[] | null = null;
   const models = async () => (modelsCache ??= await client().models());
@@ -174,19 +212,18 @@ export function registerAi(core: () => CoreApi): void {
     current = ctl;
     try {
       // Возможности модели (tools, temperature…) — из списка моделей; один раз, затем запоминаются.
-      if (stored.modelParams.length === 0) {
+      const params = async (id: string) => (await models()).find((x) => x.id === id)?.params ?? [];
+      if (stored.modelParams.length === 0 || (stored.strong && stored.strongParams.length === 0)) {
         try {
-          const m = (await models()).find((x) => x.id === stored.model);
-          if (m) {
-            stored.modelParams = m.params;
-            await save();
-          }
+          if (stored.modelParams.length === 0) stored.modelParams = await params(stored.model);
+          stored.strongParams = await params(defaults.strongModel);
+          await save();
         } catch {
           // список недоступен — запрос уйдёт без уточнения параметров
         }
       }
       const or = client(key);
-      return await aiCommand(
+      const r = await aiCommand(
         {
           core: core(),
           chat: (body, signal) => or.chat(body, signal),
@@ -196,9 +233,13 @@ export function registerAi(core: () => CoreApi): void {
           maxTokens: defaults.maxTokens,
           systemPrompt: await systemPrompt(),
           signal: ctl.signal,
+          strong: stored.strong ? { model: defaults.strongModel, modelParams: stored.strongParams } : undefined,
+          recent: recent.get(req.docId),
         },
         req,
       );
+      if (r.ok) recent.set(req.docId, [...(recent.get(req.docId) ?? []), req.text].slice(-RECENT));
+      return r;
     } finally {
       if (current === ctl) current = null;
     }

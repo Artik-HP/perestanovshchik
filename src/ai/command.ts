@@ -4,7 +4,7 @@
 import type { CommandResult, CoreApi } from '../service/types';
 import type { AiCommandRequest } from '../shared/ai';
 import { TRANSFER_TOOL } from '../core/ai-transfer';
-import { runAgent } from './agent';
+import { runAgent, type AgentOutcome } from './agent';
 import { AiError, type ChatResponse } from './openrouter';
 
 export interface AiCommandDeps {
@@ -16,23 +16,31 @@ export interface AiCommandDeps {
   maxTokens: number;
   systemPrompt: string;
   signal?: AbortSignal;
+  /** Резервная модель: ей передаётся команда, с которой основная не справилась. */
+  strong?: { model: string; modelParams: string[] };
+  recent?: string[];
 }
+
+/** Сбои самой модели, при которых имеет смысл спросить другую. Нет сети, ключа, денег — другая модель не поможет. */
+const OTHER_MODEL = new Set(['modelUnavailable', 'noProvider', 'rateLimit', 'badResponse', 'timeout']);
 
 export async function aiCommand(d: AiCommandDeps, req: AiCommandRequest): Promise<CommandResult> {
   try {
     const [context, tools] = await Promise.all([d.core.aiContext(req.docId, req.sheet, req.selection, d.sampleRows), d.core.aiTools()]);
-    const out = await runAgent({
+    const ask = (m: { model: string; modelParams: string[] }) => runAgent({
       chat: d.chat,
       check: (calls) => d.core.checkCalls(req.docId, calls, req.sheet),
-      model: d.model,
-      modelParams: d.modelParams,
+      model: m.model,
+      modelParams: m.modelParams,
       systemPrompt: d.systemPrompt,
       tools,
       context,
       text: req.text,
+      recent: d.recent,
       maxTokens: d.maxTokens,
       signal: d.signal,
     });
+    const out = await withStrong(ask, d);
     const ai = { model: out.model, cost: out.cost };
     switch (out.kind) {
       case 'noAction':
@@ -57,6 +65,27 @@ export async function aiCommand(d: AiCommandDeps, req: AiCommandRequest): Promis
     }
   } catch (e) {
     if (e instanceof AiError) return { ok: false, kind: 'ai', message: e.message, code: e.code };
+    throw e;
+  }
+}
+
+/** Основная модель, а если она не справилась — один раз резервная. Стоимость складывается. */
+async function withStrong(ask: (m: { model: string; modelParams: string[] }) => Promise<AgentOutcome>, d: AiCommandDeps): Promise<AgentOutcome> {
+  const strong = d.strong && d.strong.model !== d.model ? d.strong : undefined;
+  let first: AgentOutcome | undefined;
+  try {
+    first = await ask(d);
+    if (!strong || first.kind !== 'failed' || first.final) return first;
+  } catch (e) {
+    if (!strong || !(e instanceof AiError) || !OTHER_MODEL.has(e.code)) throw e;
+  }
+  if (d.signal?.aborted) throw new AiError('cancelled');
+  try {
+    const out = await ask(strong);
+    return first?.cost === undefined ? out : { ...out, cost: first.cost + (out.cost ?? 0) };
+  } catch (e) {
+    // Резервная недоступна — показываем, на чём остановилась основная.
+    if (first && !(e instanceof AiError && e.code === 'cancelled')) return first;
     throw e;
   }
 }

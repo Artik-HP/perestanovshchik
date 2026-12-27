@@ -27,6 +27,7 @@ export function Modal({
   okDisabled,
   testId,
   noCancel,
+  cancelLabel = t('dlg.cancel'),
 }: {
   title: string;
   children: ReactNode;
@@ -37,6 +38,7 @@ export function Modal({
   testId: string;
   /** Окно без «Отмены» (только «Закрыть»). */
   noCancel?: boolean;
+  cancelLabel?: string;
 }) {
   const box = useRef<HTMLFormElement>(null);
   useEffect(() => {
@@ -73,7 +75,7 @@ export function Modal({
           </button>
           {!noCancel && (
             <button type="button" className="bordered" onClick={onCancel}>
-              {t('dlg.cancel')}
+              {cancelLabel}
             </button>
           )}
         </div>
@@ -767,6 +769,8 @@ export interface Settings {
   showPlan: boolean;
   /** Показывать подсказки при наведении мыши (кнопки «?» работают всегда). */
   tips: boolean;
+  /** Предлагать ключ OpenRouter, когда команда не понята. */
+  offerAi?: boolean;
 }
 
 export interface SettingsResult {
@@ -778,7 +782,7 @@ export interface SettingsResult {
 export function SettingsDialog({ settings, ai, onDone }: { settings: Settings; ai: AiSettingsView | null; onDone: (s: SettingsResult | null) => void }) {
   const [s, setS] = useState(settings);
   const [view, setView] = useState(ai);
-  const [draft, setDraft] = useState<AiDraft | null>(ai && { enabled: ai.enabled, model: ai.model, sampleRows: ai.sampleRows });
+  const [draft, setDraft] = useState<AiDraft | null>(ai && { enabled: ai.enabled, model: ai.model, sampleRows: ai.sampleRows, strong: ai.strong });
   return (
     <Modal
       title={t('dlg.settings.title')}
@@ -790,6 +794,11 @@ export function SettingsDialog({ settings, ai, onDone }: { settings: Settings; a
         <input type="checkbox" data-testid="setting-plan" checked={s.showPlan} onChange={(e) => setS({ ...s, showPlan: e.target.checked })} />
         {t('dlg.settings.showPlan')}
         <HelpDot id="settings.showPlan" />
+      </label>
+      <label className="form-row">
+        <input type="checkbox" data-testid="setting-offer-ai" checked={s.offerAi !== false} onChange={(e) => setS({ ...s, offerAi: e.target.checked })} />
+        {t('dlg.settings.offerAi')}
+        <HelpDot id="settings.offerAi" />
       </label>
       <p className="hint">{t('dlg.settings.showPlanHint')}</p>
       <label className="form-row">

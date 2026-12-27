@@ -206,7 +206,8 @@ export class OpenRouterClient {
     };
     return data.flatMap((x) => {
       const m = x as { id?: string; name?: string; pricing?: { prompt?: string; completion?: string }; context_length?: number; supported_parameters?: string[] };
-      if (!m.id) return [];
+      // «:batch» отвечает часами — для команд, которых ждут у экрана, не годится.
+      if (!m.id || m.id.endsWith(':batch')) return [];
       const params = m.supported_parameters ?? [];
       const tools = params.includes('tools');
       const json = params.includes('structured_outputs') || params.includes('response_format');

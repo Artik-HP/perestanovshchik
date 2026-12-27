@@ -308,6 +308,12 @@ describe('Интерфейс', () => {
     await until(async () => (await input.inputValue()) === 'отсортируй по Сумма ');
     await input.fill('сделай красиво');
     await input.press('Enter');
+    // Ключа ещё нет — программа показывает, куда его вписать; отказ возвращает к обычной подсказке.
+    const connect = page.getByTestId('ai-connect');
+    await connect.waitFor();
+    expect(await connect.innerText()).toContain('сделай красиво');
+    await page.screenshot({ path: join(resolve('tests-e2e/screens'), 'ai-connect.png') }).catch(() => undefined);
+    await connect.getByRole('button', { name: 'Не сейчас' }).click();
     await page.getByText(/Пример похожей команды/).first().waitFor();
     expect(await input.inputValue()).toBe('сделай красиво'); // текст остаётся, чтобы его поправить
     await input.fill('');

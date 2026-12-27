@@ -17,6 +17,16 @@ export function stem(word: string): string {
 }
 export const stemPhrase = (s: string) => norm(s).split(' ').map(stem).join(' ');
 
+/**
+ * Ещё более грубый ключ: беглая гласная и мягкие окончания — «остатком» = «Остаток»,
+ * «комментария» = «Комментарий», «клиентам» = «Клиент». Годится, только если совпадение единственное.
+ */
+export const looseKey = (s: string) =>
+  stemPhrase(s)
+    .split(' ')
+    .map((w) => w.replace(/[иьй]+$/, '').replace(/([бвгджзклмнпрстфхцчшщ])[ое]([кцн])$/, '$1$2'))
+    .join(' ');
+
 /** «Цена, Количество и C» → ['Цена', 'Количество', 'C'] (названия с запятыми — в кавычках). */
 export function splitList(s: string): string[] {
   const out: string[] = [];

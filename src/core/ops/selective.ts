@@ -32,19 +32,27 @@ export const selectiveMove = defineOp({
     const meta = wb.meta.get(dest)!;
     const empty = (r:number,c:number) => isEmptyContent(wb.raw(dest,r,c)) && !meta.merges.some(m=>r>=m.r1 && r<=m.r2 && c>=m.c1 && c<=m.c2);
     let r0 = addr.rect.r1, c0 = addr.rect.c1;
+    // Свободное место должно вмещать весь блок: одна пустая строка посреди таблицы для трёх строк не подходит.
+    const height = Math.max(...blocks.map(b=>b.rect.r2)) - Math.min(...blocks.map(b=>b.rect.r1)) + 1;
+    const width = Math.max(...blocks.map(b=>b.rect.c2)) - Math.min(...blocks.map(b=>b.rect.c1)) + 1;
+    const gap = (length:number, need:number, free:(i:number)=>boolean) => {
+      let start = 0;
+      for (let i=0;i<length && i-start<need;i++) if (!free(i)) start = i+1;
+      return start;
+    };
     if (p.destination === 'row') {
-      c0=0; r0=0;
-      outer: for (;r0<size.rows;r0++) {
-        if (meta.hiddenRows?.has(r0)) continue;
-        for (let c=0;c<size.cols;c++) if (!empty(r0,c)) continue outer;
-        break;
-      }
+      c0=0;
+      r0=gap(size.rows, height, (r)=>{
+        if (meta.hiddenRows?.has(r)) return false;
+        for (let c=0;c<size.cols;c++) if (!empty(r,c)) return false;
+        return true;
+      });
     } else if (p.destination === 'column') {
-      r0=0; c0=0;
-      outer: for (;c0<size.cols;c0++) {
-        for (let r=0;r<size.rows;r++) if (!empty(r,c0)) continue outer;
-        break;
-      }
+      r0=0;
+      c0=gap(size.cols, width, (c)=>{
+        for (let r=0;r<size.rows;r++) if (!empty(r,c)) return false;
+        return true;
+      });
     }
     const stylesOnly = !cycle && (p.kind==='style' || p.kind==='blankStyle');
     const batch: {from:Pos;to:Pos}[] = [];

@@ -8,6 +8,9 @@ export interface AiSettingsView {
   model: string;
   /** Модель по умолчанию из resources/ai/defaults.json. */
   defaultModel: string;
+  /** Повторять неудавшуюся команду резервной сильной моделью. */
+  strong: boolean;
+  strongModel: string;
   sampleRows: SampleRows;
   /** Пользователь нажал «Понятно, включить» в окне о передаче данных. */
   consent: boolean;
@@ -23,6 +26,7 @@ export interface AiSettingsPatch {
   modelParams?: string[];
   sampleRows?: SampleRows;
   consent?: boolean;
+  strong?: boolean;
 }
 
 export interface AiModelView {
@@ -40,6 +44,11 @@ export interface AiModelView {
 export interface AiKeyCheck {
   ok: boolean;
   message: string;
+}
+
+/** Итог окна «Подключить ИИ»: ключ проверен, сохранён, ИИ включён — или понятная причина отказа. */
+export interface AiConnectResult extends AiKeyCheck {
+  view: AiSettingsView;
 }
 
 export interface AiCommandRequest {

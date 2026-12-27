@@ -1,0 +1,261 @@
+// i18n-ok-file: разговорные обороты русского языка — часть грамматики команд, а не текст интерфейса.
+//
+// «Своими словами» без ИИ: разговорная фраза → та же мысль словами, которые знают правила commands.ts.
+// Здесь только замена текста на текст. Поэтому новый оборот не может обойти проверки операций,
+// а если оборот не подошёл, фраза остаётся как была.
+import { colToLetters } from './address';
+import type { ParseContext } from './commands';
+import { looseKey, norm, splitList, stemPhrase, unquote } from './words';
+
+const COLUMN_WORD = /^(?:столбец|столбц[а-яё]*|колонк[а-яё]*|пол[еяю]м?)\s+/i;
+
+/** Заголовок, который назвал пользователь (падеж не важен); null — такого столбца нет или их несколько. */
+export function headerOf(text: string, ctx: ParseContext): string | null {
+  const name = unquote(text.trim().replace(COLUMN_WORD, ''));
+  if (!name) return null;
+  const n = norm(name);
+  const exact = ctx.headers.find((h) => h && norm(h) === n);
+  if (exact) return exact;
+  const st = stemPhrase(name);
+  const byStem = ctx.headers.filter((h) => h && stemPhrase(h) === st);
+  if (byStem.length) return byStem.length === 1 ? byStem[0] : null;
+  const loose = ctx.headers.filter((h) => h && looseKey(h) === looseKey(name));
+  return loose.length === 1 ? loose[0] : null;
+}
+
+const quote = (h: string) => `«${h}»`;
+
+const NUMBERS: Record<string, number> = { один: 1, одну: 1, одна: 1, два: 2, две: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10, двадцать: 20, пятьдесят: 50, сто: 100 };
+const ORDINALS = ['перв', 'втор', 'трет', 'четв', 'пят', 'шест', 'седьм', 'восьм', 'девят', 'десят'];
+
+/** «второй» → 2, «последний» → число столбцов. */
+function ordinalColumn(word: string, ctx: ParseContext): number | null {
+  const w = norm(word);
+  const count = Math.max(ctx.headers.length, ctx.cols ?? 0);
+  if (/^(?:последн|крайн)/.test(w)) return count || null;
+  if (/^предпоследн/.test(w)) return count > 1 ? count - 1 : null;
+  const i = ORDINALS.findIndex((o) => w.startsWith(o));
+  return i >= 0 ? i + 1 : null;
+}
+
+const DEST = '(?:на\\s+(?:новый\\s+|отдельный\\s+)?лист\\s+.+|в\\s+лист\\s+.+|в\\s+(?:самое\\s+)?начало|в\\s+(?:самый\\s+)?конец|наверх|вниз)';
+const ROWS = '(?:строк[аиу]?|записи|товары|позиции|заказы|клиентов|товар|все)';
+
+/** «дорогие», «новые» → какой столбец и в каком порядке. */
+const PRICE = /^(?:цена|ціна|стоимость|price)$/i;
+const DATE = /^(?:дата|date)$/i;
+const ADJECTIVES: [RegExp, RegExp, boolean][] = [
+  [/^(?:дорог|дорож)/i, PRICE, true],
+  [/^(?:дешев|дешёв)/i, PRICE, false],
+  [/^(?:нов|свеж|последн)/i, DATE, true],
+  [/^стар/i, DATE, false],
+];
+
+function sortByAdjective(word: string, ctx: ParseContext): string | null {
+  for (const [re, column, desc] of ADJECTIVES) {
+    if (!re.test(word)) continue;
+    const hits = ctx.headers.filter((h) => column.test(h.trim()));
+    if (hits.length === 1) return `отсортируй по ${quote(hits[0])} по ${desc ? 'убыванию' : 'возрастанию'}`;
+  }
+  return null;
+}
+
+/** «Остаток меньше 5», «цена от 10 до 50», «дата раньше 01.05.2026» → условие с понятным знаком. */
+function condText(s: string): string {
+  return s
+    .replace(/,\s*$/, '')
+    .replace(/^(.+?)\s+от\s+(\S+)\s+до\s+(\S+)$/i, '$1 >= $2 и $1 <= $3')
+    .replace(/\s+(?:раньше|старше|до)\s+(?=\d)/i, ' < ')
+    .replace(/\s+(?:позже|новее|после)\s+(?=\d)/i, ' > ');
+}
+
+/** «остатком меньше 5» → [«Остаток», «меньше 5»]: самый длинный заголовок в начале фразы. */
+function leadingHeader(text: string, ctx: ParseContext): [string, string] | null {
+  const words = text.trim().split(/\s+/);
+  for (let n = Math.min(words.length, 6); n > 0; n--) {
+    const h = headerOf(words.slice(0, n).join(' '), ctx);
+    if (h) return [h, words.slice(n).join(' ')];
+  }
+  return null;
+}
+
+const OPERATOR = /^(?:[=<>≥≤≠!]|равн|равен|больше|меньше|свыше|не\s|содерж|начина|заканчива|оканчива|пуст|от\s+\S+\s+до\s|раньше|позже|между|в\s+списке)/i;
+
+type Rephrase = (s: string, ctx: ParseContext) => string | null;
+
+const rules: Rephrase[] = [
+  // «первые 5 строк в конец», «последние три строки на лист Архив».
+  (s, ctx) => {
+    const m = /^(скопируй(?:те)?\s+|копируй\s+)?(перв|верхн|последн|нижн)[а-яё]*\s+(\d+|[а-яё]+)\s+(?:строк[а-яё]*|запис[а-яё]*|ряд[а-яё]*)\s+(.+)$/i.exec(s);
+    if (!m) return null;
+    const n = /^\d+$/.test(m[3]) ? +m[3] : NUMBERS[norm(m[3])];
+    if (!n) return null;
+    const first = ctx.headers.length ? 2 : 1;
+    if (/^(?:перв|верхн)/i.test(m[2])) return `${m[1] ?? ''}строки ${first}-${first + n - 1} ${m[4]}`;
+    if (!ctx.rows) return null;
+    return `${m[1] ?? ''}строки ${Math.max(first, ctx.rows - n + 1)}-${ctx.rows} ${m[4]}`;
+  },
+  // «подними строку 5», «опусти строки 3-4 на 2».
+  (s) => {
+    const m = /^(подними|поднять|опусти|опустить)(?:те)?\s+(строк[а-яё]*\s+[\d\s,и–—-]+?)(?:\s+на\s+(\d+)(?:\s+[а-яё]+)?|\s+(наверх|вверх|вниз|в\s+начало|в\s+конец|в\s+самый\s+(?:верх|низ)))?$/i.exec(s);
+    if (!m) return null;
+    const up = /^подн/i.test(m[1]);
+    if (m[4]) return `${m[2]} ${up ? 'в начало' : 'в конец'}`;
+    return `${m[2]} ${up ? 'вверх' : 'вниз'} на ${m[3] ?? 1}`;
+  },
+  // Места: «в хвост», «вперёд», «на первое место», «на последнее место».
+  (s) => {
+    const t = s
+      .replace(/\s+(?:в\s+(?:самый\s+)?хвост|на\s+(?:самое\s+)?последнее\s+место|в\s+самую\s+последнюю\s+очередь|крайн[а-яё]+\s+справа)$/i, ' в конец')
+      .replace(/\s+(?:впер[её]д|в\s+голову|на\s+(?:самое\s+)?первое\s+место|крайн[а-яё]+\s+слева|в\s+первую\s+очередь)$/i, ' в начало')
+      .replace(/\s+на\s+([а-яё]+)\s+место$/i, (all, w: string) => {
+        const i = ORDINALS.findIndex((o) => norm(w).startsWith(o));
+        return i >= 0 ? ` на место ${i + 1}` : all;
+      });
+    return t === s ? null : t;
+  },
+  // «все столбцы кроме Цены в начало» — то же, что «Цену в конец».
+  (s) => {
+    const m = /^все\s+(?:столбцы|колонки),?\s+кроме\s+(.+?),?\s+(в\s+начало|в\s+конец)$/i.exec(s);
+    return m ? `столбцы ${m[1]} ${/начало/i.test(m[2]) ? 'в конец' : 'в начало'}` : null;
+  },
+  // «второй столбец в конец», «последний столбец перед Ценой», «столбцы 2 и 3 в начало».
+  (s, ctx) => {
+    const word = /^([а-яё]+)\s+(?:столбец|колонк[а-яё]*)\s+(.+)$/i.exec(s);
+    if (word) {
+      const n = ordinalColumn(word[1], ctx);
+      return n ? `столбец ${colToLetters(n - 1)} ${word[2]}` : null;
+    }
+    const nums = /^(?:столбец|столбц[а-яё]*|колонк[а-яё]*)\s+(\d+(?:\s*(?:,|и)\s*\d+)*)\s+(.+)$/i.exec(s);
+    if (!nums) return null;
+    const list = nums[1].split(/\s*(?:,|и)\s*/);
+    // Столбец может и правда называться «2024» — тогда это название, а не номер.
+    if (list.some((x) => +x < 1 || +x > 16_384 || ctx.headers.some((h) => norm(h) === x))) return null;
+    return `столбцы ${list.map((x) => colToLetters(+x - 1)).join(', ')} ${nums[2]}`;
+  },
+  // «цену рядом с количеством», «цену к количеству», «цену между товаром и количеством».
+  (s, ctx) => {
+    const between = /^(.+?)\s+между\s+(.+?)\s+и\s+(.+)$/i.exec(s);
+    if (between) {
+      const [x, a, b] = [headerOf(between[1], ctx), headerOf(between[2], ctx), headerOf(between[3], ctx)];
+      if (!x || !a || !b) return null;
+      return `${quote(x)} после ${quote(ctx.headers.indexOf(a) < ctx.headers.indexOf(b) ? a : b)}`;
+    }
+    const near = /^(.+?)\s+(?:рядом\s+с|возле|около|вплотную\s+к|ближе\s+к|к)\s+(.+)$/i.exec(s);
+    if (!near) return null;
+    const cols = splitList(near[1].replace(COLUMN_WORD, '')).map((c) => headerOf(c, ctx));
+    const to = headerOf(near[2], ctx);
+    return to && cols.length && cols.every((c) => c && c !== to) ? `${cols.map((c) => quote(c!)).join(', ')} после ${quote(to)}` : null;
+  },
+  // «поменяй цену с суммой», «цену и сумму местами», «поменяй строки 3 и 7».
+  (s, ctx) => {
+    const rows = /^(?:поменяй|обменяй)(?:те)?\s+строки\s+(\d+)\s+(?:и|с)\s+(\d+)$/i.exec(s);
+    if (rows) return `поменяй местами строки ${rows[1]} и ${rows[2]}`;
+    const m = /^(?:(?:поменяй|обменяй)(?:те)?\s+)?(?:столбцы\s+)?(.+?)\s+(?:и|с)\s+(.+?)(\s+(?:(?:поменяй|обменяй)(?:те)?\s+)?местами)?$/i.exec(s);
+    if (!m || (!m[3] && !/^(?:поменяй|обменяй)/i.test(s))) return null;
+    const [a, b] = [headerOf(m[1], ctx), headerOf(m[2], ctx)];
+    return a && b && a !== b ? `поменяй местами столбцы ${quote(a)} и ${quote(b)}` : null;
+  },
+  // Сортировка: «отсортируй цену», «по цене по убыванию», «товар по алфавиту», «сначала дорогие».
+  (s, ctx) => {
+    const bare = /^(?:отсортируй|сортируй|упорядочь|расставь)(?:те)?\s+(?!по\s)(.+?)$/i.exec(s);
+    const only = bare && headerOf(bare[1], ctx);
+    if (only) return `отсортируй по ${quote(only)}`;
+    const abc = /^(?:(?:отсортируй|сортируй|упорядочь|расставь)(?:те)?\s+)?(?:по\s+алфавиту\s+по\s+(.+)|(.+?)\s+по\s+алфавиту)$/i.exec(s);
+    const byAbc = abc && headerOf(abc[1] ?? abc[2], ctx);
+    if (byAbc) return `отсортируй по ${quote(byAbc)}`;
+    const by = /^по\s+(.+?)(\s+(?:по\s+(?:убыванию|возрастанию)|от\s+.+\s+(?:к|до)\s+.+))?$/i.exec(s);
+    const byCol = by && headerOf(by[1], ctx);
+    if (byCol) return `отсортируй по ${quote(byCol)}${by[2] ?? ''}`;
+    const adj =
+      /^сначала\s+(?:самые\s+)?([а-яё]+)(?:\s+(?:строки|товары|заказы|записи|позиции))?$/i.exec(s) ??
+      /^(?:самые\s+)?([а-яё]+)(?:\s+(?:строки|товары|заказы|записи|позиции))?\s+(?:наверх|сначала|в\s+начало)$/i.exec(s);
+    return adj ? sortByAdjective(adj[1], ctx) : null;
+  },
+  // «нулевые остатки на лист Архив», «все строки с нулевым остатком в конец», «отрицательный остаток вниз».
+  (s, ctx) => {
+    const m = new RegExp(`^(скопируй(?:те)?\\s+)?(?:${ROWS}\\s+)*(?:с\\s+|со\\s+)?(нулев|отрицательн|пуст)[а-яё]*\\s+(.+?)\\s+(${DEST})$`, 'i').exec(s);
+    if (!m) return null;
+    const h = headerOf(m[3], ctx);
+    if (!h) return null;
+    const cond = /^нул/i.test(m[2]) ? '= 0' : /^отр/i.test(m[2]) ? '< 0' : 'пусто';
+    return `${m[1] ?? ''}строки где ${quote(h)} ${cond} ${m[4]}`;
+  },
+  // «строки без комментария в конец».
+  (s, ctx) => {
+    const m = new RegExp(`^(скопируй(?:те)?\\s+)?(?:все\\s+)?${ROWS}\\s+без\\s+(.+?)\\s+(${DEST})$`, 'i').exec(s);
+    const h = m && headerOf(m[2], ctx);
+    return m && h ? `${m[1] ?? ''}строки где ${quote(h)} пусто ${m[3]}` : null;
+  },
+  // «строки со статусом оплачен на лист Архив», «товары с остатком меньше 5 в конец»,
+  // «товары где остаток меньше 5 …», «остаток меньше 5 на лист Архив».
+  (s, ctx) => {
+    const m = new RegExp(`^(скопируй(?:те)?\\s+)?(?:все\\s+)?(?:(${ROWS})\\s*,?\\s+(с|со|где|у\\s+которых|в\\s+которых|если)\\s+)?(.+?)\\s*,?\\s+(${DEST})$`, 'i').exec(s);
+    if (!m) return null;
+    const head = leadingHeader(m[4], ctx);
+    if (!head || !head[1]) return null;
+    const [h, rest] = head;
+    const isOp = OPERATOR.test(rest);
+    // Без слов «строки с…» нужен явный знак: «Цена Сумма в конец» — это про столбцы.
+    if (!isOp && !(m[3] && /^со?$/i.test(m[3]))) return null;
+    // Несколько условий через «и/или» разбирает основное правило — здесь только подставляем название.
+    const cond = isOp ? condText(`${quote(h)} ${rest}`) : `${quote(h)} = ${rest}`;
+    return `${m[1] ?? ''}строки где ${cond} ${m[5]}`;
+  },
+  // «разбей по статусу на листы», «каждый статус на отдельный лист», «разбей по клиентам».
+  (s, ctx) => {
+    const m =
+      /^(?:разбей|раздели|разложи|раскидай|распредели)(?:те)?\s+(?:(?:строки|таблицу|данные|товары|заказы|всё|все)\s+)?по\s+(?:столбцу\s+)?(.+?)(?:\s+на\s+(?:отдельные\s+|разные\s+)?листы|\s+по\s+(?:отдельным\s+|разным\s+)?листам)?$/i.exec(s) ??
+      /^кажд[а-яё]+\s+(.+?)\s+на\s+(?:свой|отдельный|свою|отдельную)\s+(?:лист|вкладку)$/i.exec(s);
+    const h = m && headerOf(m[1], ctx);
+    return h ? `разложи строки по листам по ${quote(h)}` : null;
+  },
+  // «одинаковые товары рядом», «собери одинаковых клиентов вместе».
+  (s, ctx) => {
+    const m = /^(?:(?:собери|поставь|сгруппируй)(?:те)?\s+)?(?:одинаков|повторяющ)[а-яё]*\s+(.+?)\s+(?:рядом|вместе|друг\s+за\s+другом|подряд)$/i.exec(s);
+    const h = m && headerOf(m[1], ctx);
+    return h ? `сгруппируй строки по ${quote(h)}` : null;
+  },
+  // «цену в сумму», «скопируй цену в сумму», «значения из цены в сумму».
+  (s, ctx) => {
+    const m = /^((?:скопируй|копируй|продублируй)(?:те)?\s+)?(?:(?:значения|данные|цифры)\s+)?(?:из\s+)?(.+?)\s+в\s+(.+?)(\s+с\s+заменой|\s+(?:только\s+)?в\s+пустые(?:\s+ячейки)?)?$/i.exec(s);
+    if (!m || ctx.sheets.some((x) => stemPhrase(x) === stemPhrase(m[3]))) return null;
+    const [a, b] = [headerOf(m[2], ctx), headerOf(m[3], ctx)];
+    return a && b && a !== b ? `${m[1] ?? ''}значения из столбца ${quote(a)} в столбец ${quote(b)}${m[4] ?? ''}` : null;
+  },
+  // «сдвинь пустые в столбце Цена», «столбец Цена без пустот».
+  (s) => {
+    const m = /^(?:пустые|пустоты|пропуски)(?:\s+ячейки)?\s+(?:в|из)\s+(?:столбце|колонке)\s+(.+?)(?:\s+вверх)?$/i.exec(s);
+    return m ? `убери пустые ячейки в столбце ${m[1]}` : null;
+  },
+  // «поверни таблицу», «транспонируй лист», «строки в столбцы».
+  (s, ctx) => {
+    if (!/^(?:(?:транспонируй|поверни)(?:те)?\s+(?:всю\s+|весь\s+)?(?:таблицу|лист|всё|все)|(?:преврати\s+)?строки\s+в\s+столбцы|поменяй\s+строки\s+и\s+столбцы(?:\s+местами)?)$/i.test(s)) return null;
+    if (!ctx.rows || !ctx.cols) return null;
+    return `транспонируй A1:${colToLetters(ctx.cols - 1)}${ctx.rows}`;
+  },
+  // «лист Архив влево», «лист Архив на 2 вправо».
+  (s, ctx) => {
+    const m = /^лист\s+(.+?)\s+(?:на\s+(\d+)\s+)?(влево|левее|вправо|правее)(?:\s+на\s+(\d+))?$/i.exec(s);
+    if (!m) return null;
+    const i = ctx.sheets.findIndex((x) => norm(x) === norm(unquote(m[1])));
+    if (i < 0) return null;
+    const n = +(m[2] ?? m[4] ?? 1) * (/лев/i.test(m[3]) ? -1 : 1);
+    return `лист ${quote(ctx.sheets[i])} на место ${Math.min(ctx.sheets.length, Math.max(1, i + 1 + n))}`;
+  },
+  (s) => (/^строки\s+как\s+(?:на|в)\s+лист/i.test(s) ? `расставь ${s}` : null),
+  (s) => (/^(?:вставь|вставить|помести)(?:те)?\s+(?=\$?[a-z]{1,3}\$?\d)/i.test(s) ? s.replace(/^\S+\s+/, '') : null),
+];
+
+/** Фраза теми словами, которые знают встроенные правила; если ни один оборот не подошёл — без изменений. */
+export function rephrase(s: string, ctx: ParseContext): string {
+  let out = s.replace(/^(?:скинь|сбрось|убери|вынеси|отправь|выведи|закинь|перебрось|отложи|спрячь)(?:те)?\s+(?=(?:все\s+)?(?:строк|запис|товар|позиц|заказ|нулев|отрицат|перв|последн)[а-яё]*\s)/i, '');
+  // Обороты складываются: «второй столбец на первое место» — это два правила подряд.
+  for (let i = 0; i < 3; i++) {
+    let next: string | null = null;
+    for (const r of rules) if ((next = r(out, ctx)) && next !== out) break;
+    if (!next || next === out) break;
+    out = next;
+  }
+  return out;
+}

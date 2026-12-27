@@ -309,7 +309,7 @@ export function parseTransfer(
 
   // Что переносить: слова до «из» — перечень столбцов; общие слова («значения», «товары») столбцами не считаются.
   let columns: string[] | undefined;
-  const list = what.replace(/^(?:только|лишь)\s+/i, '').replace(LEADING_NOUNS, '').replace(/^(?:столбц[а-яё]*|колонк[а-яё]*|поля|полей)\s+/i, '').trim();
+  const list = what.replace(/^(?:всё|все)$/i, '').replace(/^(?:только|лишь)\s+/i, '').replace(LEADING_NOUNS, '').replace(/^(?:столбц[а-яё]*|колонк[а-яё]*|поля|полей)\s+/i, '').trim();
   if (list && !ONLY_NOUNS.test(list) && list.split(/\s+/).length <= 8) {
     const sh = headersOfPlace(src, docs);
     columns = splitList(list).map((c) => {

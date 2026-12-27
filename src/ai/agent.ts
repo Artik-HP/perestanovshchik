@@ -25,6 +25,8 @@ export interface AgentDeps {
   context: AiBookContext;
   /** Команда пользователя. */
   text: string;
+  /** Прошлые команды ИИ в этом файле — чтобы понять «то же самое с Датой». */
+  recent?: string[];
   maxTokens: number;
   signal?: AbortSignal;
 }
@@ -40,7 +42,8 @@ interface Usage {
 export type AgentOutcome =
   | ({ kind: 'calls'; calls: OpCallDTO[]; steps: string[] } & Usage)
   | ({ kind: 'ask'; calls: OpCallDTO[]; error: ErrorDTO } & Usage)
-  | ({ kind: 'failed'; message: string } & Usage)
+  /** final — ограничение программы (остаток, ручной выбор): другой модели команду не передаём. */
+  | ({ kind: 'failed'; message: string; final?: boolean } & Usage)
   | ({ kind: 'noAction'; message: string } & Usage);
 
 type Mode = 'tools' | 'json';
@@ -211,7 +214,7 @@ export async function runAgent(d: AgentDeps): Promise<AgentOutcome> {
   const system = mode === 'json' ? `${d.systemPrompt}\n\n${t('ai.prompt.jsonMode', { tools: JSON.stringify(d.tools) })}` : d.systemPrompt;
   const messages: ChatMessage[] = [
     { role: 'system', content: system },
-    { role: 'user', content: userMessage(d.context, d.text) },
+    { role: 'user', content: [d.recent?.length ? t('ai.prompt.recent', { list: d.recent.map((x) => `- ${x}`).join('\n') }) : '', userMessage(d.context, d.text)].filter(Boolean).join('\n\n') },
   ];
   const usage: Usage = { model: d.model, requests: 0 };
   let lastError = '';
@@ -242,7 +245,7 @@ export async function runAgent(d: AgentDeps): Promise<AgentOutcome> {
       // Не передаём наружу артикул или доступное количество из ошибки и не предлагаем
       // модели обходить ограничения остатка, меняя количество либо тип операции.
       if (c.error.code?.startsWith('stock') || c.error.code==='manualSimilarity' || c.error.code==='chooseName') {
-        return {kind:'failed',message:c.error.message,...usage};
+        return {kind:'failed',message:c.error.message,final:true,...usage};
       }
       if (c.error.code && ASK_CODES.has(c.error.code) && c.error.options?.length) return { kind: 'ask', calls: p.calls, error: c.error, ...usage };
       failed = c.index;

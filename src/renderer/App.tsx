@@ -24,6 +24,10 @@ import type {
   UndoResult,
 } from '../service/types';
 import { replaceColumn, rowSpecs as parseRowSpecs } from '../core/commands';
+import { teaching } from '../core/phrases';
+import { isRepeat } from '../core/ui-words';
+import type { TemplateEnv } from '../core/templates';
+import { AiConnectDialog, PhrasesDialog, TemplatesDialog, type ConnectReason, type PhraseDraft, type TemplateResult } from './words-dialogs';
 import { CommandBar, CommandLog, type CommandBarHandle, type LogEntry } from './commandbar';
 import { HelpDialog } from './help';
 import { destinationFields, destinationOf, FormDialog, KeyTransferDialog, reportFilterOptions, type FormValues, type KeyDialogResult } from './transfer-dialogs';
@@ -130,6 +134,8 @@ function keyMatches(e: KeyboardEvent, key: string): boolean {
   return e.code === `Key${k.toUpperCase()}`;
 }
 
+const FROM_COMMAND_BAR = new Set(['templates', 'phrases', 'commandHelp', 'toggleLog', 'recipes']);
+
 export function App() {
   const [docs, setDocs] = useState<DocInfo[]>([]);
   const [panes, setPanes] = useState<Pane[]>([newPane()]);
@@ -149,6 +155,12 @@ export function App() {
   const [recipes, setRecipes] = useState<RecipeDTO[] | null>(null);
   const [recipesOpen, setRecipesOpen] = useState(false);
   const [names, setNames] = useState<string[]>([]);
+  /** Свои команды: подсказки в строке команд; номер меняется после правки в окне «Мои слова». */
+  const [phrases, setPhrases] = useState<string[]>([]);
+  const [phrasesVersion, setPhrasesVersion] = useState(0);
+  const lastCommand = useRef('');
+  /** Ключ за один запуск программы предлагаем один раз. */
+  const aiOffered = useRef(false);
   const [settings, setSettings] = useState<Settings>(() => {
     try {
       return { showPlan: false, tips: true, ...JSON.parse(localStorage.getItem('settings') ?? '{}') };
@@ -303,11 +315,15 @@ export function App() {
   useEffect(() => {
     if (!doc || sheetId < 0) return;
     let alive = true;
-    core.completions(doc.docId, sheetId).then((c) => alive && setNames([...c.columns, ...c.sheets, ...c.recipes]), () => undefined);
+    core.completions(doc.docId, sheetId).then((c) => {
+      if (!alive) return;
+      setNames([...c.columns, ...c.sheets, ...c.recipes]);
+      setPhrases(c.phrases);
+    }, () => undefined);
     return () => {
       alive = false;
     };
-  }, [doc?.docId, doc?.version, sheetId, recipes]);
+  }, [doc?.docId, doc?.version, sheetId, recipes, phrasesVersion]);
 
   // ───────── выполнение операций ─────────
 
@@ -546,10 +562,37 @@ export function App() {
     return runKeyTransfer({...options, label:t(purpose === 'stock' ? 'op.stock.title' : 'op.transferByKey.title')});
   }, [doc,docs,sheetId,openForm,runKeyTransfer]);
 
+  /** Окно ключа OpenRouter. Возвращает свежие настройки, если ИИ подключён. */
+  const connectAi = useCallback(
+    async (reason: ConnectReason): Promise<AiSettingsView | null> => {
+      const view = await window.api.ai.settings();
+      const r = await openForm<{ view?: AiSettingsView; message?: string; never?: boolean }>((done) => <AiConnectDialog view={view} reason={reason} onDone={done} />);
+      if (r?.never) {
+        setSettings((s) => {
+          const next = { ...s, offerAi: false };
+          localStorage.setItem('settings', JSON.stringify(next));
+          return next;
+        });
+      }
+      if (!r?.view) return null;
+      setAi(r.view);
+      setStatus({ text: t('status.aiConnected', { message: r.message ?? '' }), kind: 'info' });
+      return r.view;
+    },
+    [openForm],
+  );
+
   const runCommand = useCallback(
-    async (text: string, first?: () => Promise<CommandResult>): Promise<boolean> => {
+    async (typed: string, first?: () => Promise<CommandResult>): Promise<boolean> => {
       if (!doc || busy) return false;
       const d = doc;
+      // «Повтори», «ещё раз» — прошлая команда этого сеанса.
+      const again = !first && isRepeat(typed);
+      if (again && !lastCommand.current) {
+        setStatus({ text: t('status.nothingToRepeat'), kind: 'hint' });
+        return false;
+      }
+      const text = again ? lastCommand.current : typed;
       let by: CommandBy = first ? 'recipe' : 'builtin';
       let usage: AiUsage | undefined;
       const addLog = (e: Omit<LogEntry, 'id' | 'time' | 'docId' | 'by' | 'text'> & {docId?:string}) =>
@@ -563,6 +606,22 @@ export function App() {
       try {
         const selection = sel.ranges.at(-1);
         let r = first ? await first() : await core.command(d.docId, { sheet: sheetId, text, plan: settings.showPlan, selection, requestId:crypto.randomUUID() });
+        if (!r.ok && r.kind === 'ui') {
+          const cmd = r.cmd;
+          // Действие выполняется после того, как строка команд освободится.
+          setTimeout(() => commandRef.current(cmd));
+          if (enabledRef.current[cmd] !== false) return true;
+          setStatus({ text: t('status.notNow'), kind: 'hint' });
+          return false;
+        }
+        if (!r.ok && r.kind === 'info') {
+          setPhrasesVersion((v) => v + 1);
+          by = 'phrase';
+          addLog({ ok: true, steps: [r.message], notes: [] });
+          setStatus({ text: r.message, kind: 'info' });
+          return true;
+        }
+        if (!first) lastCommand.current = text;
         if (!r.ok && r.kind === 'workshop') {
           if (r.action === 'selective') return await chooseCells(true);
           return await workshop(r.action, r);
@@ -571,15 +630,29 @@ export function App() {
         // ИИ включён — команда сразу уходит ИИ: он сопоставит «Количества» с «Кол-во».
         let hint = '';
         const toAi = !r.ok && (r.kind === 'unknown' || (r.kind === 'error' && r.error.code === 'columnNotFound'));
-        if (!first && toAi && ai?.enabled && !r.ok) {
+        let aiNow = ai;
+        const unknown = !first && toAi;
+        // Нет ключа — показываем, куда его вписать; после подключения команда выполнится сама.
+        if (unknown && aiNow && !aiNow.hasKey && !aiOffered.current && settings.offerAi !== false) {
+          aiOffered.current = true;
+          aiNow = (await connectAi({ kind: 'command', text })) ?? aiNow;
+        }
+        if (!first && toAi && aiNow?.enabled && !r.ok) {
           hint = r.kind === 'unknown' ? r.message : r.kind === 'error' ? r.error.message : '';
           by = 'ai';
-          setAiRunning(true);
-          try {
-            r = await window.api.ai.command({ docId: d.docId, sheet: sheetId, text, selection, plan: settings.showPlan });
-          } finally {
-            setAiRunning(false);
-          }
+          // Свои слова в команде уже заменены на понятные — ИИ получает готовый текст.
+          const request = { docId: d.docId, sheet: sheetId, text: (r.kind === 'unknown' && r.text) || text, selection, plan: settings.showPlan };
+          const askAi = async () => {
+            setAiRunning(true);
+            try {
+              return await window.api.ai.command(request);
+            } finally {
+              setAiRunning(false);
+            }
+          };
+          r = await askAi();
+          // Ключ отозван или удалён: даём ввести новый и повторяем ту же команду.
+          if (!r.ok && r.kind === 'ai' && (r.code === 'badKey' || r.code === 'noKey') && (await connectAi({ kind: 'key' }))) r = await askAi();
           if ('ai' in r && r.ai) usage = r.ai;
           // Нет сети, ключа, денег… — подсказываем встроенные команды, они работают всегда.
           if (!r.ok && r.kind === 'ai' && r.code && !NO_HINT.has(r.code)) r = { ...r, message: `${r.message}. ${hint}` };
@@ -646,7 +719,7 @@ export function App() {
           return true;
         }
         const message = r.kind === 'unknown' || r.kind === 'ai' ? r.message : r.kind === 'error' ? r.error.message : '';
-        addLog({ ok: false, steps: [], notes: [], error: t('log.failed', { error: message }) });
+        addLog({ ok: false, steps: [], notes: [], error: t('log.failed', { error: message }), unknown });
         setStatus({ text: message, kind: 'error' });
         return false;
       } catch (e) {
@@ -656,7 +729,22 @@ export function App() {
         setBusy(false);
       }
     },
-    [chooseCells, setActiveId, workshop, doc, busy, sheetId, sel, settings.showPlan, ai, ask, updateDoc, recordSteps, showError],
+    [connectAi, settings.offerAi, chooseCells, setActiveId, workshop, doc, busy, sheetId, sel, settings.showPlan, ai, ask, updateDoc, recordSteps, showError],
+  );
+
+  /** Фраза, которую понял ИИ: дальше она выполняется готовыми шагами, без интернета. */
+  const learnPhrase = useCallback(
+    async (e: LogEntry) => {
+      try {
+        await core.savePhrase({ phrase: e.text, kind: 'command', command: '', steps: e.recipe });
+        setPhrasesVersion((v) => v + 1);
+        setLog((l) => l.map((x) => (x.id === e.id ? { ...x, learned: true } : x)));
+        setStatus({ text: t('status.phraseSaved', { name: e.text }), kind: 'info' });
+      } catch (err) {
+        showError(err);
+      }
+    },
+    [showError],
   );
 
   /** Сохранить рецепт: спросить название и записать. */
@@ -927,14 +1015,81 @@ export function App() {
       copyToOther: has && canSend,
       splitView: docs.length > 0,
       commandBar: has,
+      templates: has,
       recordRecipe: has || recording !== null,
       switchPane: panes.length > 1,
     } as Record<string, boolean>;
   }, [doc, sel, mark, layout, docs.length, panes.length, canSend, recording]);
 
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
   useEffect(() => {
     window.api.setMenuState(enabled);
   }, [enabled]);
+
+  /** Столбцы, листы и выделение текущей таблицы — для полей заготовок. */
+  const templateEnv = (): TemplateEnv => {
+    const rowsN = Math.max(layout?.rows ?? 1, 1);
+    const colsN = Math.max(layout?.cols ?? 1, 1);
+    const headers = layout?.hasHeader ? layout.headers : [];
+    const same = (h: string) => headers.filter((x) => x.toLowerCase() === h.toLowerCase()).length > 1;
+    // Без названия или с повторяющимся названием — строгой буквой.
+    const columns = Array.from({ length: colsN }, (_, c) => (headers[c] && !same(headers[c]) ? headers[c] : `#${colToLetters(c)}`));
+    const r = clampRect(sel.ranges.at(-1)!, rowsN, colsN);
+    const firstRow = Math.min(Math.max(r.r1 + 1, layout?.hasHeader ? 2 : 1), rowsN);
+    const lastRow = Math.max(r.r2 + 1, firstRow);
+    return {
+      columns,
+      sheet: sheetName,
+      sheets: doc?.sheets.map((s) => s.name) ?? [],
+      files: docs.filter((x) => x.docId !== doc?.docId).map((x) => x.name),
+      rows: firstRow === lastRow ? `${firstRow}` : `${firstRow}-${lastRow}`,
+      range: rangeRef('', r).split('!').at(-1)!,
+      selectedColumns: sel.kind === 'cols' ? selCols(sel, colsN).map((c) => columns[c]) : [],
+    };
+  };
+
+  /** Что сделает команда, без изменения таблицы. */
+  const explain = async (text: string): Promise<{ ok: boolean; text: string }> => {
+    if (!doc) return { ok: true, text: '' };
+    if (teaching(text)) return { ok: false, text: t('dlg.phrases.checkTeach') };
+    if (/\{[^{}]+\}/.test(text)) return { ok: true, text: t('dlg.phrases.checkSlots') };
+    const r = await core.command(doc.docId, { sheet: sheetId, text, plan: true, selection: sel.ranges.at(-1) });
+    if (r.ok) return { ok: true, text: r.report.steps.join('; ') };
+    switch (r.kind) {
+      case 'plan':
+        return { ok: true, text: t('dlg.phrases.checkOk', { steps: r.steps.join('; ') }) };
+      case 'ui':
+        return { ok: true, text: t('dlg.phrases.checkUi') };
+      case 'workshop':
+        return { ok: true, text: t('dlg.phrases.checkWindow') };
+      case 'error':
+        return { ok: false, text: r.error.message };
+      default:
+        return { ok: false, text: t('dlg.phrases.checkAi') };
+    }
+  };
+
+  const openTemplates = async () => {
+    const r = await openForm<TemplateResult>((done) => <TemplatesDialog env={templateEnv()} explain={explain} onDone={done} />);
+    if (!r) return;
+    if (r.action === 'run') await runCommand(r.text);
+    else if (r.action === 'insert') cmdBar.current?.insert(r.text);
+    else await openPhrases({ phrase: '', kind: 'command', command: r.text });
+  };
+
+  const openPhrases = async (draft?: PhraseDraft) => {
+    let list: Awaited<ReturnType<typeof core.listPhrases>> = [];
+    let problem = '';
+    try {
+      list = await core.listPhrases();
+    } catch (e) {
+      problem = e instanceof Error ? e.message : String(e);
+    }
+    const next = await openForm<'templates'>((done) => <PhrasesDialog initial={list} problem={problem} draft={draft} canPick={!!doc} explain={explain} onDone={done} />);
+    setPhrasesVersion((v) => v + 1);
+    if (next === 'templates') await openTemplates();
+  };
 
   const command = useCallback(
     async (cmd: string) => {
@@ -1062,6 +1217,15 @@ export function App() {
           if (ex) cmdBar.current?.insert(ex);
           return;
         }
+        case 'templates':
+          await openTemplates();
+          return;
+        case 'phrases':
+          await openPhrases();
+          return;
+        case 'aiConnect':
+          await connectAi({ kind: 'menu' });
+          return;
         case 'toggleLog':
           setLogOpen((x) => !x);
           return;
@@ -1613,7 +1777,7 @@ export function App() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [enabled, layout, doc, docs, panes, pane, activeId, sheetId, sheetName, sel, mark, hist, otherDoc, otherPane, otherSheet, recording, settings, openPath, save, saveAs, closeDoc, run, runTransfer, openForm, applyUndo, updateDoc, saveRecipeAs, ask, showError, runKeyTransfer, chooseCells, workshop, showRecovery],
+    [enabled, runCommand, connectAi, layout, doc, docs, panes, pane, activeId, sheetId, sheetName, sel, mark, hist, otherDoc, otherPane, otherSheet, recording, settings, openPath, save, saveAs, closeDoc, run, runTransfer, openForm, applyUndo, updateDoc, saveRecipeAs, ask, showError, runKeyTransfer, chooseCells, workshop, showRecovery],
   );
 
   const commandRef = useRef(command);
@@ -1628,17 +1792,21 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (dialog || form || recipesOpen) return; // окно обрабатывает клавиши само
       const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') return;
+      const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
+      // Из строки команд работают только сочетания о самих командах: Ctrl+C, Ctrl+Z и другие правят её текст.
+      if (typing && target.dataset.testid !== 'command-input') return;
+      // Строка пуста — отменять в ней нечего, поэтому Ctrl+Z сразу после команды возвращает таблицу.
+      const emptyBar = typing && !(target as HTMLInputElement).value;
       for (const m of MENU) {
         for (const it of m.items) {
-          if (it === '-' || !it.key || !keyMatches(e, it.key)) continue;
+          if (it === '-' || !it.key || !keyMatches(e, it.key) || (typing && !FROM_COMMAND_BAR.has(it.cmd) && !(emptyBar && (it.cmd === 'undo' || it.cmd === 'redo')))) continue;
           if (it.cmd === 'cancelCut' && ctx) return;
           e.preventDefault();
           commandRef.current(it.cmd);
           return;
         }
       }
-      if (!doc || e.altKey) return;
+      if (typing || !doc || e.altKey) return;
       const { row, col } = e.shiftKey ? cursorOf(sel) : sel.active;
       const rowsN = layout?.rows ?? 1;
       const colsN = layout?.cols ?? 1;
@@ -1853,6 +2021,7 @@ export function App() {
       <CommandBar
         ref={cmdBar}
         names={names}
+        phrases={phrases}
         busy={busy}
         aiRunning={aiRunning}
         aiEnabled={!!ai?.enabled}
@@ -1863,6 +2032,8 @@ export function App() {
         onStopRecording={() => command('recordRecipe')}
         onEscape={() => grid.current?.focus()}
         onHelp={() => command('commandHelp')}
+        onTemplates={() => command('templates')}
+        onPhrases={() => command('phrases')}
       />
       {logOpen && doc && (
         <CommandLog
@@ -1870,6 +2041,9 @@ export function App() {
           canUndo={(e) => e.docId === doc.docId && e.histIndex === hist.items.length - hist.undone - 1}
           onUndo={() => command('undo')}
           onSaveRecipe={(e) => saveRecipeAs(e.recipe ?? [], e.text)}
+          onLearn={learnPhrase}
+          onTeach={(e) => openPhrases({ phrase: e.text, kind: 'command', command: '' })}
+          onConnect={ai?.hasKey ? undefined : () => command('aiConnect')}
           onClose={() => setLogOpen(false)}
         />
       )}

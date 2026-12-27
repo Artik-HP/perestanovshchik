@@ -12,7 +12,8 @@ import type { OpCall } from './history';
 import type { CondOp, Condition } from './condition-schema';
 import { shopAction } from './shop-commands';
 import { parseTransfer, type ParsedTransfer } from './free-transfer';
-import { norm, splitList, stem, stemPhrase, unquote } from './words';
+import { rephrase } from './speech';
+import { looseKey, norm, splitList, stem, stemPhrase, unquote } from './words';
 
 /** Открытый файл для команд, где названы другие файлы («из магазина Т1 в магазин Т9»). */
 export interface ParseDoc {
@@ -63,6 +64,8 @@ function columnRef(raw: string, ctx: ParseContext): string {
   const st = stemPhrase(name);
   const byStem = ctx.headers.filter((h) => h && stemPhrase(h) === st);
   if (byStem.length === 1) return byStem[0];
+  const loose = byStem.length ? [] : ctx.headers.filter((h) => h && looseKey(h) === looseKey(name));
+  if (loose.length === 1) return loose[0];
   return name;
 }
 
@@ -267,6 +270,9 @@ const FLAG_EMPTY = /\s*,?\s*(?:только\s+)?(?:в\s+пустые(?:\s+яче
 
 const COPY_VERB = /^(?:пожалуйста,?\s+)?(?:скопируй(?:те)?|копируй|скопировать|продублируй|подтяни|подставь(?:те)?|заполни(?:те)?|заполнить)\s/i;
 
+/** Начало фразы, по которому видно, что речь не о названии столбца. */
+const NOT_COLUMN = /^(?:все\s+)?(?:строк[а-яё]*|записи|товары|заказы|позиции|листы?)\s|^(?:все|пустые|первые|последние|[а-яё]+(?:ый|ий|ой|яя|ая))\s+(?:\S+\s+)?(?:столбц|столбец|колонк|строк)/i;
+
 const rules: Rule[] = [
   // ───── перенос между таблицами по ключу — отдельный разбор «по смыслу» (free-transfer.ts), он вызывается раньше правил ─────
   // Из столбца в столбец: «значения из столбца Приход в столбец Продажа только в пустые ячейки».
@@ -432,7 +438,7 @@ const rules: Rule[] = [
     const m2 = m ? null : new RegExp(`${SORT.source}\\s+(.+?)\\s+(по\\s+(?:убыванию|возрастанию))$`, 'i').exec(s);
     if (m2) m = [m2[0], `${m2[1]} ${m2[2]}`] as unknown as RegExpExecArray;
     if (!m) return null;
-    if (/^алфавиту$/i.test(m[1])) return null;
+    if (/^алфавиту(?:\s|$)/i.test(m[1])) return null;
     const keys = m[1].split(/\s*,\s*(?:(?:затем|потом|а\s+потом)\s+)?по\s+|\s+(?:затем|потом|а\s+потом|и)\s+по\s+/i).map((k) => {
       // Собственный порядок: «Статусу в порядке: новый, в работе, готов».
       const custom = /^(.+?)\s+(?:в\s+порядке|по\s+списку|списком)\s*:?\s*(.+)$/i.exec(k);
@@ -517,15 +523,10 @@ const rules: Rule[] = [
     if (!m) return null;
     const copy = !!m[1];
     m.splice(1, 1); // дальше — как у переноса: [1] условия, [2] куда, [3] имя листа
-    const parts = foldOrEqual(m[1]).split(/\s+(и|или)\s+/i);
-    const conds: { column: string; op: string; value?: string }[] = [];
-    let join: 'and' | 'or' = 'and';
-    for (let i = 0; i < parts.length; i += 2) {
-      const c = condition(parts[i], ctx);
-      if (!c) return null;
-      conds.push(c);
-      if (parts[i + 1]?.toLowerCase() === 'или') join = 'or';
-    }
+    // Смесь «и» с «или» без скобок неоднозначна — такая команда не выполняется, чтобы не увезти лишние строки.
+    const where = parseConditions(m[1].replace(/,\s*$/, ''), ctx);
+    if (!where) return null;
+    const { conds, join } = where;
     const dest = m[2];
     let to: unknown;
     if (/лист/i.test(dest)) {
@@ -607,13 +608,14 @@ const rules: Rule[] = [
   },
   // Диапазон: «B2:D20 в Лист2!F5», «B2:D20 → F5», «скопируй A1:B5 в D1».
   (s, ctx) => {
-    const m = /^(скопируй(?:те)?\s+|скопировать\s+|копируй\s+)?(?:диапазон\s+|ячейки\s+|ячейку\s+)?(\S+)\s*(?:\s(?:в|на|к)\s|→|->|=>)\s*(?:ячейку\s+)?(\S+)$/i.exec(s);
+    const m = /^(скопируй(?:те)?\s+|скопировать\s+|копируй\s+)?(?:диапазон\s+|ячейки\s+|ячейку\s+)?(\S+)\s*(?:\s(?:в|на|к)\s|→|->|=>)\s*(?:ячейку\s+)?(\S+)(?:\s+со\s+сдвигом\s+(вниз|вправо))?$/i.exec(s);
     if (!m || !/\d/i.test(m[2])) return null;
     const from = rangeArg(m[2], ctx);
     const to = cellArg(m[3]);
     if (!from || !to) return null;
-    if (m[1]) return [{ op: 'copyRange', params: { from, to } }];
-    return [{ op: 'moveRange', params: { from, to, mode: 'replace' } }];
+    if (m[1]) return m[4] ? null : [{ op: 'copyRange', params: { from, to } }]; // копии со сдвигом в каталоге нет
+    const mode = !m[4] ? 'replace' : /вниз/i.test(m[4]) ? 'shiftDown' : 'shiftRight';
+    return [{ op: 'moveRange', params: { from, to, mode } }];
   },
   // Столбец на место: «Цену на место 2», «Сумму третьей», «столбец D на 2-е место».
   (s, ctx) => {
@@ -658,12 +660,19 @@ const rules: Rule[] = [
 const SPLIT =
   /\s*;\s*|\s*,?\s+(?:затем|потом|после\s+этого|а\s+потом)\s+(?!по\s)|\s*,\s*(?=(?:перенес|перемест|передвин|сдвин|постав|помест|помен|обмен|отсортир|сортир|упорядоч|транспон|скопир|строк|столбц|колонк|лист|перелож|перекин|перетащ|подвин|закин|заполн)\S*\s)|\s+и\s+(?=(?:перенес|перемест|передвин|сдвин|постав|помест|помен|обмен|отсортир|сортир|упорядоч|транспон|скопир|перелож|перекин|перетащ|подвин|закин)\S*\s)/i;
 
+/** Слово «затем» внутри названия в кавычках — часть названия, а не граница команды. */
+function splitOutsideQuotes(s: string): string[] {
+  const names: string[] = [];
+  const masked = s.replace(/«[^»]*»|"[^"]*"/g, (x) => `\u0001${names.push(x) - 1}\u0002`);
+  return masked.split(SPLIT).map((p) => p.replace(/\u0001(\d+)\u0002/g, (_, i: string) => names[+i]));
+}
+
 /** Вежливые и «разговорные» слова в начале и в конце фразы не меняют смысла: «мне надо, чтобы ты перенёс…» → «перенеси…». */
 const FILLER_HEAD =
   /^(?:пожалуйста|пож|плиз|добавь(?=,)|прошу(?:\s+(?:тебя|вас))?|будь(?:те)?\s+добр[а-яё]*|мне\s+(?:нужно|надо|необходимо|хочется)|нужно|надо|необходимо|(?:я\s+)?хочу(?:,?\s+чтобы\s+(?:ты|вы))?|хотел[а-я]*\s+бы|хотелось\s+бы|давай(?:те)?|можешь|можете|ты\s+можешь|вы\s+можете|не\s+мог(?:ли)?\s+бы\s+(?:ты|вы)|смог(?:ли)?\s+бы\s+(?:ты|вы)|сделай(?:те)?|ну|так|слушай(?:те)?|значит|итак|а\s+теперь|теперь|и|а)(?=[\s,:;-]|$)[\s,:;-]*/i;
 const FILLER_TAIL = /[\s,;]*(?:пожалуйста|плиз|спасибо|если\s+можно|будь\s+добр|будьте\s+добры)$/i;
 
-function untangle(text: string): string {
+export function untangle(text: string): string {
   let s = text;
   for (let i = 0; i < 4; i++) {
     const t = s.replace(FILLER_HEAD, '');
@@ -672,6 +681,15 @@ function untangle(text: string): string {
   }
   return s.replace(FILLER_TAIL, '').trim();
 }
+
+/** Среди переносимых столбцов есть название, которого в таблице нет: возможно, фраза вовсе не о столбцах. */
+const guessed = (calls: OpCall[], ctx: ParseContext) =>
+  calls.some((c) => {
+    if (c.op !== 'moveColumns') return false;
+    const { columns, target } = c.params as { columns: string[]; target: unknown };
+    const to = target && typeof target === 'object' ? (Object.values(target) as string[]) : [];
+    return [...columns, ...to].some((n) => !n.startsWith('#') && !ctx.headers.includes(n));
+  });
 
 /** Оба вида локальных команд используются и сервисом, и при проверке встроенной справки. */
 export function parseLocal(text:string,ctx:ParseContext){
@@ -686,7 +704,7 @@ export function parseCommand(text: string, ctx: ParseContext): ParseResult {
   const recipe = /^(?:выполни(?:ть)?|запусти(?:ть)?|примени(?:ть)?)\s+рецепт\s+(.+)$/i.exec(s);
   if (recipe) return { kind: 'recipe', name: unquote(recipe[1]) };
   const calls: OpCall[] = [];
-  const parts = s.split(SPLIT);
+  const parts = splitOutsideQuotes(s);
   for (let part of parts) {
     const raw = untangle(part.trim()); // с глаголом: «перенеси»/«скопируй» различают перенос и копирование
     // Перенос значений между таблицами и файлами — разбор по смыслу, до жёстких шаблонов.
@@ -715,8 +733,22 @@ export function parseCommand(text: string, ctx: ParseContext): ParseResult {
     }
     part = rowWords(selectionWords(raw.replace(VERB, ''), ctx), ctx);
     if (!part) continue;
-    let done: OpCall[] | null = null;
-    for (const r of rules) if ((done = r(part, ctx, raw))) break;
+    const run = (phrase: string): OpCall[] | null => {
+      for (const r of rules) {
+        const found = r(phrase, ctx, raw);
+        if (found) return found;
+      }
+      return null;
+    };
+    let done = run(part);
+    // Точные шаблоны — первыми. Разговорный оборот пробуем, когда они не подошли или подошли,
+    // но «столбца» с таким названием нет: «последние 3 строки в начало» — это не столбец.
+    if (!done || guessed(done, ctx)) {
+      const plain = rephrase(part, ctx);
+      const again = plain === part ? null : run(plain);
+      if (again && !(guessed(again, ctx) && NOT_COLUMN.test(plain))) done = again;
+      else if (done && NOT_COLUMN.test(part)) done = null;
+    }
     if (!done) return { kind: 'unknown' };
     calls.push(...done);
   }
