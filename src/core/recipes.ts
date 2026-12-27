@@ -53,6 +53,18 @@ const ON_CURRENT_SHEET = new Set([
   'fillDown',
   'redistributeStock',
   'selectiveMove',
+  'moveEveryNth',
+  'moveTopRows',
+  'moveRowsByText',
+  'moveColumnsToSheet',
+  'moveBlankColumns',
+  'copySheet',
+  'splitColumn',
+  'joinColumns',
+  'wrapList',
+  'columnsToRows',
+  'rowsToColumns',
+  'combineRows',
 ]);
 
 const normName = (s: string) => s.toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim(); // i18n-ok: ё → е
@@ -123,6 +135,10 @@ export function recipeCall(wb: Workbook, call: OpCall): OpCall {
       break;
     case 'packColumn':
     case 'fillDown':
+    case 'moveRowsByText':
+    case 'moveColumnsToSheet':
+    case 'joinColumns':
+    case 'columnsToRows':
       if (p.columns) p.columns = (p.columns as string[]).map(name);
       break;
     case 'moveDuplicates':
@@ -130,7 +146,19 @@ export function recipeCall(wb: Workbook, call: OpCall): OpCall {
       break;
     case 'groupRows':
     case 'splitByColumn':
+    case 'moveTopRows':
+    case 'splitColumn':
+    case 'wrapList':
       p.column = name(p.column as string);
+      break;
+    case 'rowsToColumns':
+      p.rows = (p.rows as string[]).map(name);
+      p.column = name(p.column as string);
+      p.values = name(p.values as string);
+      break;
+    case 'combineRows':
+      p.key = (p.key as string[]).map(name);
+      p.sum = (p.sum as string[]).map(name);
       break;
     case 'moveRowsByKey':
     case 'orderRowsLike':

@@ -287,7 +287,7 @@ export const sortRows = defineOp({
     // не следуют за значениями — так же, как в Excel.
     const newPos = Array.from({ length: rows }, (_, i) => i);
     order.forEach((oldIdx, pos) => (newPos[first + oldIdx] = first + pos));
-    wb.mutate(() => wb.hf.setRowOrder(sheet, newPos));
+    wb.reorderRows(sheet, newPos);
     // Оформление при сортировке переезжает вместе со строками.
     remapAxis(wb.metaW(sheet), 'row', (i) => (i < newPos.length ? newPos[i] : i));
     const label = p.keys
@@ -317,7 +317,7 @@ export const reverseRows = defineOp({
     if (count < 2) return { description: t('op.reverseRows.nothing'), overwritten: 0, notes: [] };
     // Тот же приём, что у сортировки: setRowOrder переставляет строки за одно действие.
     const newPos = Array.from({ length: rows }, (_, i) => (i < first ? i : first + rows - 1 - i));
-    wb.mutate(() => wb.hf.setRowOrder(sheet, newPos));
+    wb.reorderRows(sheet, newPos);
     remapAxis(wb.metaW(sheet), 'row', (i) => (i < newPos.length ? newPos[i] : i));
     return { description: t('op.reverseRows.done', { count }), overwritten: 0, notes: [] };
   },

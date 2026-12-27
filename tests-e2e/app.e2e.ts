@@ -441,7 +441,7 @@ describe('Интерфейс', () => {
     mock.replies.push(toolReply([['moveColumns', { columns: ['Цена'], target: { after: 'Кол-во' } }]], 0.00042));
     const input = page.getByTestId('command-input');
     await page.keyboard.press('Control+k');
-    await input.fill('поставь Цену сразу после Количества');
+    await input.fill('деньги за штуку покажи следом за числом штук');
     await input.press('Enter');
     await headersBe('Товар,Кол-во,Цена,Сумма');
     const entry = page.getByTestId('log-entry').first();

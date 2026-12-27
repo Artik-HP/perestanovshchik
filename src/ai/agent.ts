@@ -27,6 +27,8 @@ export interface AgentDeps {
   text: string;
   /** Прошлые команды ИИ в этом файле — чтобы понять «то же самое с Датой». */
   recent?: string[];
+  /** Прошлая команда и вопрос, который на неё задала модель: text — ответ пользователя. */
+  dialog?: { text: string; reply: string };
   maxTokens: number;
   signal?: AbortSignal;
 }
@@ -44,7 +46,7 @@ export type AgentOutcome =
   | ({ kind: 'ask'; calls: OpCallDTO[]; error: ErrorDTO } & Usage)
   /** final — ограничение программы (остаток, ручной выбор): другой модели команду не передаём. */
   | ({ kind: 'failed'; message: string; final?: boolean } & Usage)
-  | ({ kind: 'noAction'; message: string } & Usage);
+  | ({ kind: 'noAction'; message: string; reply?: string } & Usage);
 
 type Mode = 'tools' | 'json';
 
@@ -214,6 +216,7 @@ export async function runAgent(d: AgentDeps): Promise<AgentOutcome> {
   const system = mode === 'json' ? `${d.systemPrompt}\n\n${t('ai.prompt.jsonMode', { tools: JSON.stringify(d.tools) })}` : d.systemPrompt;
   const messages: ChatMessage[] = [
     { role: 'system', content: system },
+    ...(d.dialog ? [{ role: 'user', content: d.dialog.text }, { role: 'assistant', content: d.dialog.reply }] as ChatMessage[] : []),
     { role: 'user', content: [d.recent?.length ? t('ai.prompt.recent', { list: d.recent.map((x) => `- ${x}`).join('\n') }) : '', userMessage(d.context, d.text)].filter(Boolean).join('\n\n') },
   ];
   const usage: Usage = { model: d.model, requests: 0 };
@@ -229,7 +232,9 @@ export async function runAgent(d: AgentDeps): Promise<AgentOutcome> {
     const p = parseResponse(r, mode, toolNames);
     if (p.calls.length === 0 && p.errors.size === 0) {
       // Модель ответила текстом без действий (например, «не понимаю, какой столбец»).
-      return { kind: 'noAction', message: p.text ? t('ai.noAction', { text: p.text.slice(0, 500) }) : t('ai.empty'), ...usage };
+      const reply = p.text.slice(0, 500);
+      // Вопрос — не отказ: пользователь отвечает прямо в строке команд, и разговор продолжается.
+      return { kind: 'noAction', message: !reply ? t('ai.empty') : t(reply.includes('?') ? 'ai.question' : 'ai.noAction', { text: reply }), reply: reply || undefined, ...usage };
     }
 
     let failed = -1;

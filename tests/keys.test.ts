@@ -379,6 +379,13 @@ describe('Остальные перемещения', () => {
     expect(grid(wb, 'Т1').map((x) => x[0])).toEqual([KEY, 'SX0097', 'PJ10300', 'PJ10160', 'ONLY-T1']);
   });
 
+  it('дописанная дата остаётся датой', () => {
+    const { wb, h } = book({ Т9: [['Арт', 'Дата'], ['A', 46143]], Т1: [['Дата', 'Арт'], [46144, 'B']] });
+    wb.meta.get(wb.sheetId('Т1'))!.cells.set('1:0', { style: { numFmt: 'dd.mm.yyyy' } } as never);
+    h.execute('', [{ op: 'appendRows', params: { sheet: 'Т9', from: 'Т1' } }]);
+    expect(wb.meta.get(wb.sheetId('Т9'))!.cells.get('2:1')?.style?.numFmt).toBe('dd.mm.yyyy');
+  });
+
   it('дописывание строк: столбцы по названию, повторы по ключу пропускаются', () => {
     const { wb, h } = book({
       Т9: [['Арт', 'Кол'], ['A', 1]],

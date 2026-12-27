@@ -47,7 +47,7 @@ function client(o: Partial<ConstructorParameters<typeof OpenRouterClient>[0]> = 
   return new OpenRouterClient({ baseUrl: url, apiKey: KEY, appUrl: 'app://perestanovshchik', appTitle: 'Perestanovshchik tablits', sleep: async () => {}, ...o });
 }
 
-function run(d: DocInfo, text: string, o: { strong?: boolean; recent?: string[]; params?: string[]; samples?: number; plan?: boolean; sheet?: number; signal?: AbortSignal; c?: OpenRouterClient } = {}): Promise<CommandResult> {
+function run(d: DocInfo, text: string, o: { strong?: boolean; recent?: string[]; dialog?: { text: string; reply: string }; onPlan?(calls: unknown[]): void; params?: string[]; samples?: number; plan?: boolean; sheet?: number; signal?: AbortSignal; c?: OpenRouterClient } = {}): Promise<CommandResult> {
   const c = o.c ?? client();
   return aiCommand(
     {
@@ -61,6 +61,8 @@ function run(d: DocInfo, text: string, o: { strong?: boolean; recent?: string[];
       signal: o.signal,
       strong: o.strong ? { model: 'mock/strong', modelParams: [] } : undefined,
       recent: o.recent,
+      dialog: o.dialog,
+      onPlan: o.onPlan,
     },
     { docId: d.docId, sheet: o.sheet ?? d.sheets[0].id, text, plan: o.plan },
   );
@@ -173,6 +175,46 @@ describe('Критерий 14: три шага, третий с несущест
     mock.replies.push(toolReply([['moveColumns', { columns: ['Сумма'], target: 'start' }]]));
     await run(d, 'то же самое с суммой', { recent: ['цену подальше'] });
     expect(JSON.stringify(mock.chats[0].json!.messages)).toContain('цену подальше');
+  });
+
+  it('вопрос модели и ответ пользователя — один разговор', async () => {
+    const d = await open([['Товар', 'Цена закупки', 'Цена продажи'], ['чай', 10, 20]]);
+    mock.replies.push(textReply('Какую цену: закупки или продажи?'));
+    const q = await run(d, 'цену вперёд');
+    expect(q).toMatchObject({ ok: false, code: 'noAction', reply: 'Какую цену: закупки или продажи?' });
+    expect(!q.ok && q.kind === 'ai' && q.message).toContain('Ответьте в строке команд');
+    mock.replies.push(toolReply([['moveColumns', { columns: ['Цена продажи'], target: 'start' }]]));
+    expect(await run(d, 'продажи', { dialog: { text: 'цену вперёд', reply: 'Какую цену: закупки или продажи?' } })).toMatchObject({ ok: true });
+    const messages = mock.chats[1].json!.messages as { role: string; content: string }[];
+    expect(messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
+    expect(messages[1].content).toBe('цену вперёд');
+    expect(messages[3].content).toContain('продажи');
+    expect(cells(d)[0]).toEqual(['Цена продажи', 'Товар', 'Цена закупки']);
+  });
+
+  it('«отгруженные» находит «Отгружен» в таблице, а само значение в интернет не уходит', async () => {
+    const d = await open([['Товар', 'Статус'], ['чай', 'Отгружен'], ['кофе', 'в пути'], ['соль', 'Отгружен']]);
+    mock.replies.push(toolReply([['moveRowsByCondition', { conditions: [{ column: 'Статус', op: 'eq', value: 'отгружённые' }], to: { sheet: 'Готово' } }]]));
+    const plans: unknown[][] = [];
+    expect(await run(d, 'всё, что отгружено, отдельно', { onPlan: (c) => plans.push(c) })).toMatchObject({ ok: true });
+    expect(cells(d)).toEqual([['Товар', 'Статус'], ['кофе', 'в пути']]);
+    expect(cells(d, 1)).toEqual([['Товар', 'Статус'], ['чай', 'Отгружен'], ['соль', 'Отгружен']]);
+    // В памяти для следующих команд — слова модели, а не значение ячейки.
+    expect(JSON.stringify(plans)).toContain('отгружённые');
+    expect(JSON.stringify(plans)).not.toContain('"Отгружен"');
+    expect(JSON.stringify(mock.chats)).not.toContain('Отгружен"');
+  });
+
+  it('план показывает настоящее значение; похожих значений несколько — условие не меняется', async () => {
+    const d = await open([['Товар', 'Статус'], ['чай', 'Отгружен'], ['кофе', 'Отгружена']]);
+    const call: [string, unknown][] = [['moveRowsByCondition', { conditions: [{ column: 'Статус', op: 'eq', value: 'отгруженные' }], to: 'end' }]];
+    mock.replies.push(toolReply(call));
+    const p = await run(d, 'отгруженные вниз', { plan: true });
+    expect(!p.ok && p.kind === 'plan' && JSON.stringify(p.calls)).toContain('отгруженные');
+    const one = await open([['Товар', 'Статус'], ['чай', 'Отгружен'], ['кофе', 'в пути']]);
+    mock.replies.push(toolReply(call));
+    const r = await run(one, 'отгруженные вниз', { plan: true });
+    expect(!r.ok && r.kind === 'plan' && r.steps.join()).toContain('Отгружен');
   });
 
   it('модель исправилась со второго раза — выполняется исправленный план', async () => {

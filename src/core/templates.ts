@@ -5,7 +5,7 @@
 // Тексты — в ru.json: tpl.<группа>.title и tpl.<группа>.items («Название ~ команда», через «|»).
 import { t } from './i18n';
 
-export const TEMPLATE_GROUPS = ['columns', 'rows', 'sort', 'condition', 'tidy', 'ranges', 'sheets', 'keys', 'files', 'stock'] as const;
+export const TEMPLATE_GROUPS = ['columns', 'rows', 'sort', 'condition', 'tidy', 'reshape', 'ranges', 'sheets', 'keys', 'files', 'stock'] as const;
 export type TemplateGroup = (typeof TEMPLATE_GROUPS)[number];
 
 const SLOT_TYPES = ['column', 'columns', 'sheet', 'file', 'rows', 'number', 'text', 'range', 'cell', 'choice', 'store'] as const;

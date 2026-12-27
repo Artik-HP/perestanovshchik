@@ -80,7 +80,7 @@ describe('Разговорные обороты', () => {
   });
 
   it('непонятное остаётся непонятым, а не превращается в «столбец не найден»', () => {
-    for (const s of ['пустые столбцы в конец', 'строки покрасивее в конец', 'сделай красиво', 'убери цену подальше'])
+    for (const s of ['строки покрасивее в конец', 'сделай красиво', 'убери цену подальше', 'удали цену', 'раскрась дорогие товары', 'перемешай строки', 'посчитай сумму', 'объедини ячейки A1:B2', 'что ты умеешь'])
       expect(parsed(s), s).toEqual({ kind: 'unknown' });
   });
 
@@ -91,6 +91,112 @@ describe('Разговорные обороты', () => {
   it('слова «и», «затем» внутри кавычек — часть значения', () => {
     expect(parsed('строки где Товар = «чай и кофе» на лист Архив')).toMatchObject([{ params: { conditions: [{ value: 'чай и кофе' }] } }]);
     expect(parsed('строки где Товар = «сахар; соль» на лист Архив')).toMatchObject([{ params: { conditions: [{ value: 'сахар; соль' }] } }]);
+  });
+});
+
+/** Таблица, в которой есть всё, о чём говорят новые фразы. */
+const shop: ParseContext = {
+  sheet: 'Товары',
+  headers: ['Артикул', 'Товар', 'Цена', 'Остаток', 'Дата', 'Статус', 'ФИО', 'Магазин', 'Янв', 'Фев', 'Мар'],
+  sheets: ['Товары', 'Склад', 'Т1'],
+  rows: 40,
+  cols: 11,
+  findValue: (w) => (/^оплач/i.test(w) ? { column: 'Статус', value: 'оплачен' } : null),
+  hasText: (w) => /^молок/i.test(w),
+};
+const cond = (column: string, op: string, value?: string) => (value === undefined ? { column, op } : { column, op, value });
+
+describe('Свои слова: новые операции и живая речь (1.7.0)', () => {
+  it.each<[string, string, Record<string, unknown>]>([
+    // листы
+    ['собери все листы в один', 'collectSheets', {}],
+    ['сведи все листы на лист Общий', 'collectSheets', { to: 'Общий' }],
+    ['склей листы Т1 и Склад', 'collectSheets', { sheets: ['Т1', 'Склад'] }],
+    ['продублируй лист Склад под именем Склад2', 'copySheet', { sheet: 'Склад', name: 'Склад2' }],
+    ['сделай копию листа', 'copySheet', { sheet: 'Товары' }],
+    // столбцы
+    ['скопируй столбцы Товар и Цена на лист Прайс', 'moveColumnsToSheet', { columns: ['Товар', 'Цена'], to: { sheet: 'Прайс' }, copy: true }],
+    ['вынеси Цену и Остаток на отдельный лист', 'moveColumnsToSheet', { columns: ['Цена', 'Остаток'], to: { sheet: 'Цена, Остаток' } }],
+    ['пустые столбцы в конец', 'moveBlankColumns', {}],
+    ['раздели ФИО на фамилию, имя и отчество', 'splitColumn', { column: 'ФИО', names: ['Фамилия', 'Имя', 'Отчество'] }],
+    ['разбей столбец Товар на части по запятой', 'splitColumn', { column: 'Товар', separator: ',' }],
+    ['склей Товар и Артикул через дефис в столбец Название', 'joinColumns', { columns: ['Товар', 'Артикул'], separator: '-', name: 'Название' }],
+    ['разложи столбец Товар в 4 колонки', 'wrapList', { column: 'Товар', parts: 4 }],
+    ['собери месяцы в один столбец', 'columnsToRows', { columns: ['Янв', 'Фев', 'Мар'] }],
+    ['столбцы с Янв по Мар в строки', 'columnsToRows', { columns: ['Янв', 'Фев', 'Мар'] }],
+    ['сделай сводную: товар в строках, магазин в столбцах', 'rowsToColumns', { rows: ['Товар'], column: 'Магазин', values: 'Остаток' }],
+    ['объедини одинаковые товары', 'combineRows', { key: ['Товар'], sum: ['Остаток'] }],
+    // отбор строк
+    ['каждую третью строку на лист Проба', 'moveEveryNth', { step: 3, to: { sheet: 'Проба' } }],
+    ['чётные строки на лист Чёт', 'moveEveryNth', { step: 2, start: 1, to: { sheet: 'Чёт' } }],
+    ['нечетные строки в конец', 'moveEveryNth', { step: 2, start: 2, to: 'end' }],
+    ['10 самых дорогих на лист Топ', 'moveTopRows', { column: 'Цена', count: 10, to: { sheet: 'Топ' } }],
+    ['самый дешёвый товар в начало', 'moveTopRows', { column: 'Цена', count: 1, which: 'smallest', to: 'start' }],
+    ['топ 5 по остатку на лист Лидеры', 'moveTopRows', { column: 'Остаток', count: 5, to: { sheet: 'Лидеры' } }],
+    ['найди молоко и перенеси на лист Молочка', 'moveRowsByText', { text: 'молоко', to: { sheet: 'Молочка' } }],
+    ['строки со словом «чай» в начало', 'moveRowsByText', { text: 'чай', exact: true, to: 'start' }],
+    ['оплаченные заказы скопируй на лист Архив', 'moveRowsByCondition', { conditions: [cond('Статус', 'eq', 'оплачен')], join: 'and', to: { sheet: 'Архив' }, copy: true }],
+    ['всё что дороже 500 на лист Дорогие', 'moveRowsByCondition', { conditions: [cond('Цена', 'gt', '500')], join: 'and', to: { sheet: 'Дорогие' } }],
+    ['у кого остаток меньше трех на лист Заказ', 'moveRowsByCondition', { conditions: [cond('Остаток', 'lt', '3')], join: 'and', to: { sheet: 'Заказ' } }],
+    ['товары дороже 100, но дешевле 500, на лист Средние', 'moveRowsByCondition', { conditions: [cond('Цена', 'gt', '100'), cond('Цена', 'lt', '500')], join: 'and', to: { sheet: 'Средние' } }],
+    ['неоплаченные на лист Долги', 'moveRowsByCondition', { conditions: [cond('Статус', 'ne', 'оплачен')], join: 'and', to: { sheet: 'Долги' } }],
+    ['все кроме оплаченных в конец', 'moveRowsByCondition', { conditions: [cond('Статус', 'ne', 'оплачен')], join: 'and', to: 'end' }],
+    ['цена остаток дата в начало', 'moveColumns', { columns: ['Цена', 'Остаток', 'Дата'], target: 'start' }],
+    ['отсортируй по цене и остатку', 'sortRows', { keys: [{ column: 'Цена', descending: false }, { column: 'Остаток', descending: false }] }],
+    ['закончившиеся товары в конец', 'moveRowsByCondition', { conditions: [cond('Остаток', 'eq', '0'), cond('Остаток', 'empty')], join: 'or', to: 'end' }],
+    ['без цены в конец', 'moveRowsByCondition', { conditions: [cond('Цена', 'empty')], join: 'and', to: 'end' }],
+    ['строки где цена не менее 100 в конец', 'moveRowsByCondition', { conditions: [cond('Цена', 'ge', '100')], join: 'and', to: 'end' }],
+    ['товары на букву А на лист А', 'moveRowsByCondition', { conditions: [cond('Товар', 'startsWith', 'А')], join: 'and', to: { sheet: 'А' } }],
+    ['сдвинь все строки по кругу на 3', 'moveRows', { rows: [{ from: 38, to: 40 }], target: 'start' }],
+    ['перенеси 5 строку на 2 место', 'moveRows', { rows: [5], target: { before: 2 } }],
+    // пожелания, опечатки, синонимы, украинский
+    ['хочу чтобы цена стояла сразу после товара', 'moveColumns', { columns: ['Цена'], target: { after: 'Товар' } }],
+    ['цена должна быть первой', 'moveColumns', { columns: ['Цена'], target: 'start' }],
+    ['товар должен быть слева от цены', 'moveColumns', { columns: ['Товар'], target: { before: 'Цена' } }],
+    ['стоимость в начало', 'moveColumns', { columns: ['Цена'], target: 'start' }],
+    ['перенисти столбец цена в начало', 'moveColumns', { columns: ['Цена'], target: 'start' }],
+    ['перемести стлбец Цена в конец', 'moveColumns', { columns: ['Цена'], target: 'end' }],
+    ['перенеси стовпець Ціна на початок', 'moveColumns', { columns: ['Цена'], target: 'start' }],
+    ['отсортеруй по цене', 'sortRows', { keys: [{ column: 'Цена', descending: false }] }],
+    ['відсортуй за ціною', 'sortRows', { keys: [{ column: 'Цена', descending: false }] }],
+    ['отсортируй по цене от дорогих к дешевым', 'sortRows', { keys: [{ column: 'Цена', descending: true }] }],
+    ['большие остатки наверх', 'sortRows', { keys: [{ column: 'Остаток', descending: true }] }],
+    ['сделай так чтобы товары шли по алфавиту', 'sortRows', { keys: [{ column: 'Товар', descending: false }] }],
+  ])('«%s» → %s', (text, op, params) => {
+    const r = parseCommand(text, shop);
+    expect(r.kind).toBe('calls');
+    if (r.kind !== 'calls') return;
+    expect(r.calls).toHaveLength(1);
+    const { sheet, ...rest } = r.calls[0].params as Record<string, unknown>;
+    expect(r.calls[0].op).toBe(op);
+    expect('sheet' in params ? { sheet, ...rest } : rest).toEqual(params);
+  });
+
+  it('слово из таблицы, которого в ней нет, не превращается в команду', () => {
+    for (const s of ['сахар на лист Склад', 'отменённые на лист Архив']) {
+      const r = parseCommand(s, shop);
+      expect(r.kind === 'calls' && r.calls.some((c) => c.op !== 'moveColumns'), s).toBe(false);
+    }
+  });
+
+  it('отрицания, удаление и вопросы не выполняются наоборот', () => {
+    for (const s of ['не переноси цену в начало', 'цену не в начало а в конец', 'перенеси всё кроме цены на лист Склад', 'удали строки где остаток = 0', 'отмени сортировку по цене', 'сколько товаров дороже 100', 'цену умножь на 2', 'скопируй цену в конец', 'строки где цена больше 100 но не оплачен в конец'])
+      expect(parseCommand(s, shop), s).toEqual({ kind: 'unknown' });
+  });
+
+  it('столбец назван не целиком — вопрос; единица измерения не мешает', () => {
+    expect(parseCommand('Цена в начало', { ...shop, headers: ['Товар', 'Цена опт'] })).toMatchObject({ calls: [{ params: { columns: ['Цена'] } }] });
+    expect(parseCommand('остаток в начало', { ...shop, headers: ['Товар', 'Остаток, шт'] })).toMatchObject({ calls: [{ params: { columns: ['Остаток, шт'] } }] });
+  });
+
+  it('два похожих столбца — программа не выбирает сама', () => {
+    const r = parseCommand('стоимость в начало', { ...shop, headers: ['Товар', 'Цена закупки', 'Цена продажи'] });
+    expect(r).toMatchObject({ calls: [{ params: { columns: ['стоимость'] } }] });
+  });
+
+  it('названия в кавычках и новый лист не «исправляются»', () => {
+    expect(parseCommand('Цена на лист Стлбец', shop)).toMatchObject({ calls: [{ params: { to: { sheet: 'Стлбец' } } }] });
+    expect(parseCommand('строки где Товар = «малоко» в конец', shop)).toMatchObject({ calls: [{ params: { conditions: [{ value: 'малоко' }] } }] });
   });
 });
 

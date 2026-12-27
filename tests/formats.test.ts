@@ -48,6 +48,19 @@ const CALLS: Record<string, unknown> = {
   fillDown: { columns: ['Остаток'] },
   redistributeStock: { from: 'Остаток', targets: ['Т9'], stock: { mode: 'fixed', amount: 2 } },
   selectiveMove: { ranges: ['A2:F9'], kind: 'number', to: 'H2' },
+  moveEveryNth: { step: 3, to: { sheet: 'Каждая третья' } },
+  moveTopRows: { column: 'Остаток', count: 5, to: { sheet: 'Лидеры' } },
+  moveRowsByText: { text: 'Товар 3', exact: true, to: 'end' },
+  moveColumnsToSheet: { columns: ['Остаток'], to: { sheet: 'Столбцы' } },
+  moveBlankColumns: { sheet: 'Лист', to: 'start' },
+  copySheet: { sheet: 'Лист' },
+  collectSheets: {},
+  splitColumn: { column: 'Товар' },
+  joinColumns: { columns: ['Артикул', 'Товар'], separator: ' — ' },
+  wrapList: { column: 'Товар', parts: 3 },
+  columnsToRows: { columns: ['Остаток', 'Т9'], nameTitle: 'Магазин', valueTitle: 'Штук' },
+  rowsToColumns: { rows: ['Артикул'], column: 'Товар', values: 'Остаток' },
+  combineRows: { key: ['Товар'], sum: ['Остаток'] },
 };
 
 type Outcome = Record<string, unknown>;

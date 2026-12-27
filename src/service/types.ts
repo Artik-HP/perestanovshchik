@@ -285,7 +285,8 @@ export type CommandResult =
   /** transfer — перенос между файлами: его выполняют окном переноса, а не списком вызовов (calls пуст). */
   | { ok: false; kind: 'plan'; steps: string[]; calls: OpCallDTO[]; by: CommandBy; ai?: AiUsage; transfer?: KeyTransferOptions }
   /** ИИ не помог: нет сети, ключа, денег, модель не справилась… Ничего не изменено. */
-  | { ok: false; kind: 'ai'; message: string; code?: string; ai?: AiUsage };
+  /** reply — слова модели: её вопрос вместе с ответом пользователя уйдёт в следующий запрос. */
+  | { ok: false; kind: 'ai'; message: string; code?: string; reply?: string; ai?: AiUsage };
 
 /** Своя фраза: команда целиком или слово-замена; steps — выученные у ИИ готовые шаги. */
 export interface PhraseDTO {
@@ -349,6 +350,8 @@ export interface CoreApi {
   aiTools(): Promise<ToolDefinition[]>;
   /** sheet — текущий лист окна: от него отсчитывается «куда» в переносе между файлами от ИИ. */
   checkCalls(docId: string, calls: OpCallDTO[], sheet?: number): Promise<CheckResult>;
+  /** Значения условий из плана ИИ → как они написаны в таблице («отгруженные» → «Отгружен»). */
+  matchValues(docId: string, calls: OpCallDTO[], sheet: number): Promise<OpCallDTO[]>;
   /** Перенос значений между файлами по плану ИИ: выполняет или (plan) только описывает. */
   aiTransfer(docId: string, sheet: number, params: unknown, label: string, plan?: boolean): Promise<CommandResult>;
   runRecipe(docId: string, sheet: number, name: string): Promise<CommandResult>;

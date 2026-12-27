@@ -25,10 +25,11 @@ function NoteLine({ note, mark }: { note: Note; mark: string }) {
 
 export type TemplateResult = { action: 'run' | 'insert' | 'name'; text: string };
 
-export function TemplatesDialog({ env, explain, onDone }: { env: TemplateEnv; explain: Explain; onDone: (r: TemplateResult | null) => void }) {
+export function TemplatesDialog({ start, env, explain, onDone }: { /** Заготовка, открытая сразу (пункт меню «Таблица»). */ start?: string; env: TemplateEnv; explain: Explain; onDone: (r: TemplateResult | null) => void }) {
   const all = useMemo(() => templates(), []);
-  const [current, setCurrent] = useState<Template>(all[0]);
-  const [values, setValues] = useState(() => templateDefaults(all[0], env));
+  const first = all.find((x) => x.id === start) ?? all[0];
+  const [current, setCurrent] = useState<Template>(first);
+  const [values, setValues] = useState(() => templateDefaults(first, env));
   const [filter, setFilter] = useState('');
   const [note, setNote] = useState<Note>(null);
   const q = filter.trim().toLowerCase();
@@ -76,7 +77,7 @@ export function TemplatesDialog({ env, explain, onDone }: { env: TemplateEnv; ex
                   <section key={g}>
                     <h4>{t(`tpl.${g}.title`)}</h4>
                     {items.map((x) => (
-                      <button key={x.id} type="button" data-testid="template" className={x.id === current.id ? 'current' : ''} aria-pressed={x.id === current.id} onClick={() => pick(x)}>
+                      <button key={x.id} type="button" data-testid="template" ref={(el) => { if (start && x.id === start && x.id === current.id) el?.scrollIntoView({ block: 'nearest' }); }} className={x.id === current.id ? 'current' : ''} aria-pressed={x.id === current.id} onClick={() => pick(x)}>
                         {x.title}
                       </button>
                     ))}

@@ -102,6 +102,28 @@ export const MENU: { menu: string; items: (CommandDef | '-')[] }[] = [
     ],
   },
   {
+    menu: 'menu.table',
+    items: [
+      { cmd: 'topRows' },
+      { cmd: 'everyNth' },
+      { cmd: 'rowsByText' },
+      '-',
+      { cmd: 'columnsToSheet' },
+      { cmd: 'blankColumns' },
+      { cmd: 'splitColumn' },
+      { cmd: 'joinColumns' },
+      '-',
+      { cmd: 'wrapList' },
+      { cmd: 'columnsToRows' },
+      { cmd: 'rowsToColumns' },
+      { cmd: 'combineRows' },
+      { cmd: 'shiftTable' },
+      '-',
+      { cmd: 'copySheet' },
+      { cmd: 'collectSheets' },
+    ],
+  },
+  {
     menu: 'menu.view',
     items: [
       { cmd: 'splitView' },
@@ -120,6 +142,24 @@ export const MENU: { menu: string; items: (CommandDef | '-')[] }[] = [
     items: [{ cmd: 'help', key: 'F1' }, { cmd: 'shortcuts', key: 'CmdOrCtrl+/' }, '-', { cmd: 'openDemo' }],
   },
 ];
+
+/** Пункты меню «Таблица» открывают окно заготовок сразу на нужной: поля уже заполнены по таблице. */
+export const TEMPLATE_COMMANDS: Record<string, string> = {
+  topRows: 'rows-8',
+  everyNth: 'rows-9',
+  rowsByText: 'rows-10',
+  columnsToSheet: 'columns-9',
+  blankColumns: 'columns-10',
+  splitColumn: 'reshape-1',
+  joinColumns: 'reshape-2',
+  wrapList: 'reshape-3',
+  columnsToRows: 'reshape-4',
+  rowsToColumns: 'reshape-5',
+  combineRows: 'reshape-6',
+  shiftTable: 'reshape-7',
+  copySheet: 'sheets-3',
+  collectSheets: 'sheets-4',
+};
 
 /** Действия мышью — для окна «Горячие клавиши». */
 export const MOUSE_ACTIONS = ['mouse.drag', 'mouse.shiftDrag', 'mouse.ctrlDrag', 'mouse.altDrag', 'mouse.ctrlWheel'];

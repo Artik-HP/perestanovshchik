@@ -8,7 +8,7 @@ import { OPERATIONS } from '../src/core/ops/registry';
 import { fillTemplate, quoted, templateDefaults, templates, type TemplateEnv } from '../src/core/templates';
 import { CoreService } from '../src/service/service';
 
-const HEAD = ['Артикул', 'Товар', 'Клиент', 'Цена', 'Остаток', 'Статус', 'Дата', 'Комментарий', 'Т1', 'Т9'];
+const HEAD = ['Артикул', 'Товар', 'Клиент', 'Цена', 'Остаток', 'Статус', 'Дата', 'Комментарий', 'Т1', 'Т9', 'Адрес'];
 const STATUS = ['новый', 'в работе', 'готов'];
 let dir = '';
 const files: Record<string, string> = {};
@@ -21,7 +21,7 @@ async function table(name: string, sheets: Record<string, unknown[][]>) {
 }
 
 const row = (i: number, empty = false): unknown[] =>
-  [`A${i}`, `т${i}`, i % 3 === 2 ? null : `к${i % 2}`, empty ? null : i * 10, i % 3 ? i : 0, STATUS[i % 3], new Date(Date.UTC(2026, 0, 20 - i)), i % 2 ? 'срочно' : null, 20, i % 4];
+  [`A${i}`, `т${i}`, i % 3 === 2 ? null : `к${i % 2}`, empty ? null : i * 10, i % 3 ? i : 0, STATUS[i % 3], new Date(Date.UTC(2026, 0, 20 - i)), i % 2 ? 'срочно' : null, 20, i % 4, 'Киев, ул. Мира; дом 1-А: 2/3'];
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'perest-tpl-'));

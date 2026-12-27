@@ -38,6 +38,8 @@ interface Stored {
 const KEYS_PAGE = 'https://openrouter.ai/settings/keys';
 /** Сколько прошлых команд ИИ напоминать модели. */
 const RECENT = 3;
+/** Длиннее этого план прошлой команды не напоминаем: он дороже, чем полезен. */
+const MAX_PLAN = 600;
 
 /**
  * Папка resources/ai: рядом с программой после установки, в корне проекта при разработке
@@ -59,6 +61,8 @@ export function registerAi(core: () => CoreApi): void {
   const keyFile = join(app.getPath('userData'), 'openrouter.key');
   let current: AbortController | null = null;
   const recent = new Map<string, string[]>();
+  /** Вопрос модели, на который пользователь ещё не ответил (по файлам). */
+  const asked = new Map<string, { text: string; reply: string }>();
 
   const fresh = (): Stored => ({ enabled: false, model: defaults.model, modelParams: [], sampleRows: 0, consent: false, strong: true, strongParams: [] });
   let stored: Stored = fresh();
@@ -223,6 +227,7 @@ export function registerAi(core: () => CoreApi): void {
         }
       }
       const or = client(key);
+      let plan = '';
       const r = await aiCommand(
         {
           core: core(),
@@ -235,10 +240,17 @@ export function registerAi(core: () => CoreApi): void {
           signal: ctl.signal,
           strong: stored.strong ? { model: defaults.strongModel, modelParams: stored.strongParams } : undefined,
           recent: recent.get(req.docId),
+          dialog: asked.get(req.docId),
+          onPlan: (calls) => (plan = JSON.stringify(calls)),
         },
         req,
       );
-      if (r.ok) recent.set(req.docId, [...(recent.get(req.docId) ?? []), req.text].slice(-RECENT));
+      if (r.ok) recent.set(req.docId, [...(recent.get(req.docId) ?? []), plan && plan.length <= MAX_PLAN ? `${req.text} → ${plan}` : req.text].slice(-RECENT));
+      const before = asked.get(req.docId);
+      asked.delete(req.docId);
+      // Разговор длиннее одного вопроса: помним и первую команду, и ответы на уточнения.
+      if (!r.ok && r.kind === 'ai' && r.code === 'noAction' && r.reply?.includes('?')) asked.set(req.docId, { text: before ? `${before.text}\n${req.text}`.slice(-1000) : req.text, reply: r.reply });
+      else if (!r.ok && r.kind === 'ai' && r.code !== 'noAction' && before) asked.set(req.docId, before); // сбой связи — ответ можно повторить
       return r;
     } finally {
       if (current === ctl) current = null;

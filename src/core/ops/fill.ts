@@ -144,7 +144,7 @@ export const groupRows = defineOp({
     const sorted = [...data].sort((a, b) => rank[a] - rank[b] || a - b);
     const newPos = Array.from({ length: rows }, (_, i) => i);
     sorted.forEach((oldIdx, pos) => (newPos[first + oldIdx] = first + pos));
-    wb.mutate(() => wb.hf.setRowOrder(sheet, newPos));
+    wb.reorderRows(sheet, newPos);
     remapAxis(wb.metaW(sheet), 'row', (i) => (i < newPos.length ? newPos[i] : i));
     return { description: t('op.groupRows.done', { col: wb.colLabel(sheet, col), count: order.size }), overwritten: 0, notes: [] };
   },

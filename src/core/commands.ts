@@ -12,6 +12,8 @@ import type { OpCall } from './history';
 import type { CondOp, Condition } from './condition-schema';
 import { shopAction } from './shop-commands';
 import { parseTransfer, type ParsedTransfer } from './free-transfer';
+import { partOfHeader, dropLinks, dropSlangVerb, NUMBER_WORDS, fixTypos, plainWords, realHeaders } from './everyday';
+import { reshapeRules } from './reshape-commands';
 import { rephrase } from './speech';
 import { looseKey, norm, splitList, stem, stemPhrase, unquote } from './words';
 
@@ -37,6 +39,10 @@ export interface ParseContext {
   cols?: number;
   /** Выделение в таблице (с нуля) — для слов «выделенное», «выделенные строки/столбцы». */
   selection?: { r1: number; c1: number; r2: number; c2: number };
+  /** Значение, которое есть в таблице: «оплаченные» → Статус = «оплачен»; null — такого нет или оно в нескольких столбцах. */
+  findValue?: (word: string) => { column: string; value: string } | null;
+  /** Есть ли строки с таким словом — чтобы «молоко на лист Молочка» не выдумывало условие. */
+  hasText?: (text: string) => boolean;
 }
 
 export type ParseResult =
@@ -89,7 +95,7 @@ const START = /^(?:в\s+(?:самое\s+)?начало|наверх|в\s+сам�
 const END = /^(?:в\s+(?:самый\s+)?конец|вниз|в\s+самый\s+низ|в\s+низ|последними?|вправо)$/i;
 
 /** «на лист Архив», «в конец» → куда перенести строки; '' → undefined (по умолчанию); не разобрано → null. */
-function targetOf(text: string, ctx: ParseContext): { sheet: string } | 'start' | 'end' | undefined | null {
+export function targetOf(text: string, ctx: ParseContext): { sheet: string } | 'start' | 'end' | undefined | null {
   const t = text.trim();
   if (!t) return undefined;
   if (START.test(t)) return 'start';
@@ -154,6 +160,8 @@ function condition(s: string, ctx: ParseContext): { column: string; op: CondOp; 
   if (!op) return null;
   const value = unquote(s.slice(m.index + m[0].length));
   if (op === 'empty' || op === 'notEmpty') return value ? null : { column, op };
+  // «больше 100 но меньше 500»: второе условие не разобрано — молча сравнивать с таким текстом нельзя.
+  if (/^(?:gt|lt|ge|le)$/.test(op) && /\s(?:но|а)\s|[<>=]/i.test(value) && !/^[«"]/.test(s.slice(m.index + m[0].length).trim())) return null;
   return { column, op, value };
 }
 
@@ -196,7 +204,7 @@ function columnToPosition(ref: string, pos: number, ctx: ParseContext): unknown 
 }
 
 /** Номер первой строки данных (с единицы): под заголовком, если он есть. */
-const firstDataRow = (ctx: ParseContext) => (ctx.headers.length ? 2 : 1);
+export const firstDataRow = (ctx: ParseContext) => (ctx.headers.length ? 2 : 1);
 
 const SHIFT_COL = /^(.+?)\s+(?:(влево|левее|вправо|правее)(?:\s+на\s+(\d+)(?:\s+[а-яё]+)?)?|на\s+(\d+)(?:\s+[а-яё]+)?\s+(влево|левее|вправо|правее))$/i;
 const SHIFT_ROW = /^(?:строк[аиу]?|ряд[а-яё]*)\s+(.+?)\s+(?:(вверх|выше|вниз|ниже)(?:\s+на\s+(\d+)(?:\s+[а-яё]+)?)?|на\s+(\d+)(?:\s+[а-яё]+)?\s+(вверх|выше|вниз|ниже))$/i;
@@ -682,14 +690,39 @@ export function untangle(text: string): string {
   return s.replace(FILLER_TAIL, '').trim();
 }
 
-/** Среди переносимых столбцов есть название, которого в таблице нет: возможно, фраза вовсе не о столбцах. */
-const guessed = (calls: OpCall[], ctx: ParseContext) =>
-  calls.some((c) => {
-    if (c.op !== 'moveColumns') return false;
-    const { columns, target } = c.params as { columns: string[]; target: unknown };
-    const to = target && typeof target === 'object' ? (Object.values(target) as string[]) : [];
-    return [...columns, ...to].some((n) => !n.startsWith('#') && !ctx.headers.includes(n));
-  });
+/** Столбцы, названные в вызовах, которых в таблице нет: возможно, фраза вовсе не о столбцах. */
+function unknownColumns(calls: OpCall[], ctx: ParseContext): string[] {
+  const named = (c: OpCall): unknown[] => {
+    const p = c.params as Record<string, unknown>;
+    const column = (x: unknown) => (x as { column: string }).column;
+    switch (c.op) {
+      case 'moveColumns':
+        return [...(p.columns as string[]), ...(p.target && typeof p.target === 'object' ? Object.values(p.target) : [])];
+      case 'reorderColumns':
+        return (p.order as string[] | undefined) ?? [];
+      case 'sortRows':
+        return (p.keys as unknown[]).map(column);
+      case 'moveRowsByCondition':
+        return (p.conditions as unknown[]).map(column);
+      case 'groupRows':
+      case 'splitByColumn':
+        return [p.column];
+      case 'moveValuesBetweenColumns':
+        return [p.from, p.to];
+      default:
+        return [];
+    }
+  };
+  return calls.flatMap(named).filter((n): n is string => typeof n === 'string' && !n.startsWith('#') && !ctx.headers.includes(n));
+}
+
+/** Команда понятна, но столбец назван не целиком («Цена» вместо «Цена опт») — пусть программа спросит. */
+function asksColumn(calls: OpCall[], ctx: ParseContext): boolean {
+  const names = unknownColumns(calls, ctx);
+  return names.length > 0 && names.every((n) => partOfHeader(n, ctx.headers));
+}
+
+const guessed = (calls: OpCall[], ctx: ParseContext) => unknownColumns(calls.filter((c) => c.op === 'moveColumns'), ctx).length > 0;
 
 /** Оба вида локальных команд используются и сервисом, и при проверке встроенной справки. */
 export function parseLocal(text:string,ctx:ParseContext){
@@ -697,16 +730,78 @@ export function parseLocal(text:string,ctx:ParseContext){
   return action ? {kind:'shop' as const,action} : parseCommand(text,ctx);
 }
 
+/**
+ * Команда словами. Сначала — как написана; если не понята или в ней названы столбцы, которых нет,
+ * пробуются другие прочтения (см. everyday.ts). Выигрывает первое, где всё названное есть в таблице.
+ */
 export function parseCommand(text: string, ctx: ParseContext): ParseResult {
+  const solid = (r: ParseResult) => r.kind !== 'unknown' && !(r.kind === 'calls' && unknownColumns(r.calls, ctx).length);
+  const first = parsePhrase(text, ctx);
+  if (solid(first) || (first.kind === 'calls' && asksColumn(first.calls, ctx))) return first;
+  let doubtful = first;
+  const seen = new Set([text]);
+  let said = text;
+  for (const step of [(s: string) => dropLinks(plainWords(untangle(s))), (s: string) => fixTypos(s, ctx), (s: string) => realHeaders(s, ctx)]) {
+    said = step(said);
+    for (const phrase of [said, dropSlangVerb(said)]) {
+      if (seen.has(phrase)) continue;
+      seen.add(phrase);
+      const r = parsePhrase(phrase, ctx);
+      if (solid(r)) return r;
+      if (doubtful.kind === 'unknown') doubtful = r;
+    }
+  }
+  // «найди чай и скопируй на лист Чай»: слово ищется, даже если в таблице его пока нет.
+  const find = doubtful.kind === 'unknown' ? FIND_AND_MOVE.exec(plainWords(untangle(text))) : null;
+  if (find && /^[а-яёіїєґa-z0-9-]+(?: [а-яёіїєґa-z0-9-]+)?$/i.test(find[1])) {
+    const r = parsePhrase(`${/^ско/i.test(find[2]) ? 'скопируй ' : ''}строки со словом ${find[1]} ${find[3]}`, ctx);
+    if (solid(r)) return r;
+  }
+  // Название из одного-двух слов — скорее всего, ошибка в названии: программа предложит похожие столбцы.
+  // Длинное «название» — это непонятая часть фразы: честнее сказать «не понял» (или спросить ИИ).
+  if (doubtful.kind === 'calls' && unknownColumns(doubtful.calls, ctx).some((n) => (n.split(' ').length > 2 || /^\d+\s|(?:^|\s)(?:строк|столб|колонк|лист)|^(?:скопируй|копируй|продублируй|не|кроме)\s/i.test(n)) && !text.includes(`«${n}»`))) return { kind: 'unknown' };
+  return doubtful;
+}
+
+/** «найди молоко и перенеси на лист Молочка» — одно действие, а не два. */
+const FIND_AND_MOVE = /^(?:найди|отбери|выбери|возьми|отыщи|знайди)(?:те)?\s+(.+?)\s+(?:и|та|і)\s+(перенеси|перемести|отправь|вынеси|положи|закинь|скинь|скопируй|скопіюй)(?:те)?\s+(?:их\s+|его\s+|всё\s+|все\s+)?((?:на|в)\s+.+|наверх|вниз)$/i;
+
+/** «строки со статусом оплачен скопируй на лист Архив»: глагол в середине → в начало. */
+const LATE_VERB = /^(?!скопируй|копируй)([^,;]*?\S)\s+(скопируй|копируй|продублируй|перенеси|перемести|отправь|вынеси|переложи)(?:те)?\s+((?:на|в)\s+(?:\S+\s+)?(?:лист|начало|конец).*|наверх|вниз)$/i;
+
+/** «больше трёх», «меньше чем 5», «выше 100», «не менее 10», «хотя бы 5» → «больше 3», «меньше 5», «больше 100», «не меньше 10». */
+function comparisons(s: string): string {
+  if (/^строк[а-яё]*\s+\d/i.test(s)) return s; // «строку 5 выше 3» — о месте, а не о сравнении
+  return s
+    .split(/(«[^»]*»|"[^"]*")/)
+    .map((p, i) =>
+      i % 2
+        ? p
+        : p
+            .replace(/(\s)(больше|меньше|свыше|выше|ниже|более|менее|дороже|дешевле|превышает|хотя\s+бы|как\s+минимум|минимум|максимум|не\s+выше|не\s+ниже)\s+(?:чем\s+)?(\d[\d.,]*|[а-яё']+)(?=[\s,]|$)/gi, (all, sp: string, word: string, num: string) => {
+              const n = /^\d/.test(num) ? num : NUMBER_WORDS[norm(num)] ?? NUMBER_WORDS[num.toLowerCase()];
+              if (n === undefined) return all;
+              const w = norm(word);
+              // «всё, что дороже 500»: столбец не назван, слово о цене ещё понадобится.
+              if (/^(?:дороже|дешевле)/.test(w)) return `${sp}${word} ${n}`;
+              const not = /(?:^|\s)не$/i.test(p.slice(0, p.indexOf(all)));
+              const sign = /^(?:хотя|как|минимум|не ниже)/.test(w) ? 'не меньше' : /^(?:максимум|не выше)/.test(w) ? 'не больше' : /^(?:меньше|ниже|менее)/.test(w) ? 'меньше' : 'больше';
+              return `${sp}${not ? sign.replace(/^не /, '') : sign} ${n}`;
+            }),
+    )
+    .join('');
+}
+
+function parsePhrase(text: string, ctx: ParseContext): ParseResult {
   // Шаблоны не зависят от регистра, а названия (новый лист «Архив», значение условия) сохраняют
   // написание пользователя.
-  const s = untangle(text.replace(/\s+/g, ' ').trim().replace(/[.!]+$/, ''));
+  const s = untangle(text.replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '')).replace(FIND_AND_MOVE, (_, what: string, verb: string, dest: string) => `${/^ско/i.test(verb) ? 'скопируй ' : ''}${what} ${dest}`);
   const recipe = /^(?:выполни(?:ть)?|запусти(?:ть)?|примени(?:ть)?)\s+рецепт\s+(.+)$/i.exec(s);
   if (recipe) return { kind: 'recipe', name: unquote(recipe[1]) };
   const calls: OpCall[] = [];
   const parts = splitOutsideQuotes(s);
   for (let part of parts) {
-    const raw = untangle(part.trim()); // с глаголом: «перенеси»/«скопируй» различают перенос и копирование
+    const raw = comparisons(untangle(part.trim())).replace(LATE_VERB, '$2 $1 $3'); // с глаголом: «перенеси»/«скопируй» различают перенос и копирование
     // Перенос значений между таблицами и файлами — разбор по смыслу, до жёстких шаблонов.
     const tr = parseTransfer(raw, ctx, (text, headers) => {
       const parsed = parseConditions(text, { ...ctx, headers });
@@ -734,7 +829,7 @@ export function parseCommand(text: string, ctx: ParseContext): ParseResult {
     part = rowWords(selectionWords(raw.replace(VERB, ''), ctx), ctx);
     if (!part) continue;
     const run = (phrase: string): OpCall[] | null => {
-      for (const r of rules) {
+      for (const r of [...reshapeRules, ...rules]) {
         const found = r(phrase, ctx, raw);
         if (found) return found;
       }
@@ -743,11 +838,12 @@ export function parseCommand(text: string, ctx: ParseContext): ParseResult {
     let done = run(part);
     // Точные шаблоны — первыми. Разговорный оборот пробуем, когда они не подошли или подошли,
     // но «столбца» с таким названием нет: «последние 3 строки в начало» — это не столбец.
-    if (!done || guessed(done, ctx)) {
+    if (!done || (unknownColumns(done, ctx).length && !asksColumn(done, ctx))) {
       const plain = rephrase(part, ctx);
       const again = plain === part ? null : run(plain);
       if (again && !(guessed(again, ctx) && NOT_COLUMN.test(plain))) done = again;
-      else if (done && NOT_COLUMN.test(part)) done = null;
+      // Условие или сортировка по столбцу, которого нет, остаются: программа спросит, какой столбец имелся в виду.
+      else if (done && guessed(done, ctx) && NOT_COLUMN.test(part)) done = null;
     }
     if (!done) return { kind: 'unknown' };
     calls.push(...done);
@@ -771,7 +867,7 @@ export function closestExample(text: string, examples: string[]): string {
   return best;
 }
 
-const COLUMN_KEYS = new Set(['columns', 'column', 'before', 'after', 'order', 'key', 'fromKey', 'otherKey', 'likeKey', 'uniqueBy']);
+const COLUMN_KEYS = new Set(['columns', 'column', 'before', 'after', 'order', 'key', 'fromKey', 'otherKey', 'likeKey', 'uniqueBy', 'rows', 'values', 'sum']);
 
 /**
  * Ответ на уточняющий вопрос: название столбца name в вызовах заменяется строгой буквой «#D».

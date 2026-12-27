@@ -17,6 +17,8 @@ describe('Каталог', () => {
       'sortRows', 'reverseRows', 'moveRowsByCondition', 'transpose', 'moveSheet', 'copyRange',
       'transferByKey', 'moveValuesBetweenColumns', 'moveRowsByKey', 'orderRowsLike', 'appendRows', 'groupRows', 'splitByColumn', 'packColumn',
       'moveDuplicates', 'moveBlankRows', 'moveRowsToSheet', 'splitByCount', 'fillDown', 'redistributeStock', 'selectiveMove',
+      'moveEveryNth', 'moveTopRows', 'moveRowsByText', 'moveColumnsToSheet', 'moveBlankColumns',
+      'copySheet', 'collectSheets', 'splitColumn', 'joinColumns', 'wrapList', 'columnsToRows', 'rowsToColumns', 'combineRows',
     ]);
   });
 

@@ -85,7 +85,7 @@ function asText(v: unknown): string {
 }
 
 /** Число из числа, «1 234,5», «12.5» или даты «05.03.2026» (как серийный номер Excel). */
-function asNumber(v: unknown): number | null {
+export function asNumber(v: unknown): number | null {
   if (typeof v === 'number') return v;
   if (typeof v !== 'string') return null;
   const s = v.trim().replace(/[\s  ]/g, '');

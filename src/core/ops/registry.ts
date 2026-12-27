@@ -9,6 +9,8 @@ import { moveRowsByCondition } from './condition';
 import { groupRows, moveValuesBetweenColumns, packColumn, splitByColumn } from './fill';
 import { moveBlankRows, moveDuplicates, moveRowsToSheet, splitByCount, fillDown } from './tidy';
 import { appendRows, clearCells, importByKey, moveRowsByKey, orderRowsLike, transferByKey } from './keys';
+import { moveBlankColumns, moveColumnsToSheet, moveEveryNth, moveRowsByText, moveTopRows } from './pick';
+import { collectSheets, columnsToRows, combineRows, copySheet, joinColumns, rowsToColumns, splitColumn, wrapList } from './reshape';
 import { copyRange, moveRange, moveSheet, swapRanges, transpose } from './ranges';
 import type { Operation } from './types';
 import { cutBlock, pasteClip } from '../transfer';
@@ -40,6 +42,19 @@ export const OPERATIONS: Operation[] = [
   fillDown,
   redistributeStock,
   selectiveMove,
+  moveEveryNth,
+  moveTopRows,
+  moveRowsByText,
+  moveColumnsToSheet,
+  moveBlankColumns,
+  copySheet,
+  collectSheets,
+  splitColumn,
+  joinColumns,
+  wrapList,
+  columnsToRows,
+  rowsToColumns,
+  combineRows,
 ] as Operation[];
 
 /**

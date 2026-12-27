@@ -2,8 +2,10 @@
 // Все изменения идут через mutate()/metaW(), чтобы журнал транзакции мог их откатить.
 import { HyperFormula, type RawCellContent, type CellValue } from 'hyperformula';
 import { COL_LETTERS_RE, colToLetters, lettersToCol } from './address';
+import { sortRowsInBulk } from './bulk-rows';
 import { OpError } from './errors';
 import { quoteSheetPrefixes } from './formula-refs';
+import { speedUp } from './hf-speed';
 import { q } from './i18n';
 import { cloneMeta, emptyMeta, type SheetMeta } from './meta';
 
@@ -35,12 +37,17 @@ export const HF_CONFIG = {
   maxColumns: 16_384,
 };
 
+/** С какого числа строк сортировка записывается одним куском (bulk-rows.ts). */
+const MANY_ROWS = 1000;
+
 export class Workbook {
   readonly hf: HyperFormula;
   /** Порядок вкладок: id листов HyperFormula. */
   order: number[] = [];
   meta = new Map<number, SheetMeta>();
   private tx: Journal | null = null;
+  /** Размеры листов до первого изменения; любое изменение, отмена и повтор их сбрасывают. */
+  private sizes = new Map<number, { rows: number; cols: number }>();
 
   private constructor(hf: HyperFormula) {
     this.hf = hf;
@@ -62,6 +69,7 @@ export class Workbook {
     // Загрузка файла не должна попадать в историю отмены.
     hf.clearUndoStack();
     hf.clearRedoStack();
+    speedUp(hf);
     return wb;
   }
 
@@ -86,7 +94,12 @@ export class Workbook {
     if (!this.tx) throw new Error('internal: mutate outside transaction');
     // HF фиксирует пункт отмены даже при исключении внутри batch, поэтому считаем заранее.
     this.tx.hfCount++;
-    this.hf.batch(fn);
+    this.sizes.clear();
+    try {
+      this.hf.batch(fn);
+    } finally {
+      this.sizes.clear();
+    }
   }
 
   /** Метаданные листа для записи: при первом касании в транзакции делается снимок. */
@@ -101,6 +114,7 @@ export class Workbook {
 
   /** Откат или повтор журнала: метаданные и порядок листов меняются местами со снимком. */
   swapJournal(j: Journal): void {
+    this.sizes.clear();
     for (const [id, saved] of j.metaSwap) {
       const live = this.meta.get(id);
       if (saved === undefined) this.meta.delete(id);
@@ -147,9 +161,37 @@ export class Workbook {
     return this.meta.get(id)!.name;
   }
 
+  /**
+   * Размер таблицы по последней непустой ячейке. HyperFormula расширяет лист до края любого диапазона
+   * в формулах: из-за «=SUM(B2:B500)» концом таблицы на 20 строк считалась бы строка 500.
+   */
   size(id: number): { rows: number; cols: number } {
-    const d = this.hf.getSheetDimensions(id);
-    return { rows: d.height, cols: d.width };
+    const hit = this.sizes.get(id);
+    if (hit) return { ...hit };
+    const { height, width } = this.hf.getSheetDimensions(id);
+    const empty = (row: number, col: number) => this.hf.isCellEmpty({ sheet: id, row, col });
+    let rows = height;
+    let cols = width;
+    const rowEmpty = (r: number) => {
+      for (let c = 0; c < cols; c++) if (!empty(r, c)) return false;
+      return true;
+    };
+    const colEmpty = (c: number) => {
+      for (let r = 0; r < rows; r++) if (!empty(r, c)) return false;
+      return true;
+    };
+    while (rows > 0 && rowEmpty(rows - 1)) rows--;
+    while (cols > 0 && colEmpty(cols - 1)) cols--;
+    if (!this.hf.isEvaluationSuspended()) this.sizes.set(id, { rows, cols });
+    return { rows, cols };
+  }
+
+  /** Переставляет строки: newPos[прежний номер] = новый. HyperFormula ждёт номера и для пустого запаса под таблицей. */
+  reorderRows(id: number, newPos: number[]): void {
+    if (newPos.length > MANY_ROWS && sortRowsInBulk(this, id, newPos)) return;
+    const { height } = this.hf.getSheetDimensions(id);
+    const full = newPos.length < height ? [...newPos, ...Array.from({ length: height - newPos.length }, (_, i) => newPos.length + i)] : newPos;
+    this.mutate(() => this.hf.setRowOrder(id, full));
   }
 
   value(id: number, row: number, col: number): CellValue {

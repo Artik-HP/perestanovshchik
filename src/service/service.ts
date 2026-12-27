@@ -20,6 +20,7 @@ import { closestExample, parseCommand, parseLocal, type ParseDoc } from '../core
 import { findMissingPlace, resolvePlace, type ParsedTransfer } from '../core/free-transfer';
 import { TRANSFER_TOOL, transferToolDefinition, zAiTransfer, type AiTransferParams } from '../core/ai-transfer';
 import { norm } from '../core/words';
+import { findValue, hasText, matchValues } from '../core/table-words';
 import { allExamples } from '../core/command-help';
 import { checkPhrase, expandPhrases, samePhrase, teaching, zPhrase, type Expanded, type Phrase } from '../core/phrases';
 import { uiCommand } from '../core/ui-words';
@@ -74,6 +75,14 @@ interface Doc {
   savedPath?: string;
   savedAt: HistoryEntry | null | undefined;
   recovery?: { id: string; revision?: HistoryEntry | null };
+}
+
+function once<T>(f: (word: string) => T): (word: string) => T {
+  const seen = new Map<string, T>();
+  return (word) => {
+    if (!seen.has(word)) seen.set(word, f(word));
+    return seen.get(word)!;
+  };
 }
 
 export class CoreService implements CoreApi {
@@ -859,6 +868,9 @@ export class CoreService implements CoreApi {
       ...wb.size(o.sheet),
       selection: o.selection,
       docs: this.parseDocs(d),
+      // Одно слово за разбор ищется в таблице один раз, сколько бы прочтений ни пробовалось.
+      findValue: once((word: string) => findValue(wb, o.sheet, word)),
+      hasText: once((text: string) => hasText(wb, o.sheet, text)),
     };
   }
 
@@ -1159,6 +1171,10 @@ export class CoreService implements CoreApi {
    * Проверка плана ИИ по схеме и по смыслу: шаги пробно выполняются в транзакции и
    * откатываются. Ошибка — с номером шага, чтобы модель исправила именно его.
    */
+  async matchValues(docId: string, calls: OpCallDTO[], sheet: number): Promise<OpCallDTO[]> {
+    return matchValues(this.get(docId).wb, calls, sheet);
+  }
+
   async checkCalls(docId: string, calls: OpCallDTO[], sheet?: number): Promise<CheckResult> {
     const d = this.get(docId);
     const manual=calls.findIndex(c=>!!c.params && typeof c.params==='object' && ('chosen' in c.params || 'similarity' in c.params));

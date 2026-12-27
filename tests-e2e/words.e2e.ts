@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { MockOpenRouter, toolReply } from '../tests/mock-openrouter';
+import { TEMPLATE_COMMANDS } from '../src/shared/commands';
+import { MockOpenRouter, textReply, toolReply } from '../tests/mock-openrouter';
 
 const mock = new MockOpenRouter();
 const dir = mkdtempSync(join(tmpdir(), 'perest-words-'));
@@ -101,6 +102,31 @@ describe('Свои слова', () => {
     expect(await page.getByTestId('command-input').inputValue()).toBe(text);
   });
 
+  it('меню «Таблица»: каждый пункт открывает свою заготовку с готовой командой', async () => {
+    const seen = new Set<string>();
+    for (const cmd of Object.keys(TEMPLATE_COMMANDS)) {
+      await app.evaluate(({ BrowserWindow }, c) => BrowserWindow.getAllWindows()[0].webContents.send('menu', c), cmd);
+      const dlg = page.getByTestId('templates');
+      await dlg.waitFor();
+      seen.add(await dlg.locator('[data-testid="template"].current').innerText());
+      await fits('templates');
+      if (cmd === 'topRows') await page.screenshot({ path: join(shots, 'table-menu.png') });
+      await page.keyboard.press('Escape');
+      await dlg.waitFor({ state: 'detached' });
+    }
+    expect(seen.size).toBe(Object.keys(TEMPLATE_COMMANDS).length);
+    expect(await headers()).toBe(START);
+  });
+
+  it('живая речь с опечаткой и пожеланием — без ИИ', async () => {
+    for (const text of ['хочу чтобы сумма стояла первой', 'перенисти стлбец сумма в самое начало']) {
+      await say(text);
+      await headersBe(FIRST);
+      await undo();
+    }
+    expect(mock.requests).toHaveLength(0);
+  });
+
   it('«Мои слова»: научить в окне, проверить, выполнить, забыть словами', async () => {
     await page.keyboard.press('Control+Shift+t');
     const dlg = page.getByTestId('phrases');
@@ -183,6 +209,18 @@ describe('Свои слова', () => {
     await say('деньги хочу видеть самыми первыми');
     await headersBe(FIRST);
     expect(mock.requests).toHaveLength(0);
+    await undo();
+  });
+
+  it('ИИ переспросил — ответ в той же строке продолжает разговор', async () => {
+    mock.reset();
+    mock.replies.push(textReply('Какой столбец поставить первым: Цена или Сумма?'), toolReply([['moveColumns', { columns: ['Сумма'], target: 'start' }]]));
+    await say('денежное поле хочу видеть раньше других');
+    await until(async () => (await page.getByTestId('status-msg').innerText()).includes('Цена или Сумма?'), 'вопрос ИИ на экране');
+    expect(await headers()).toBe(START);
+    await say('которое побольше');
+    await headersBe(FIRST);
+    expect(mock.chats.at(-1)!.body).toContain('Цена или Сумма?');
     await undo();
   });
 

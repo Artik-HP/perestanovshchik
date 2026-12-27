@@ -568,9 +568,12 @@ export function applyKeyPlan(wb: Workbook, sheet: number, plan: KeyPlan): void {
     }
   });
   // Даты и деньги не должны превратиться в голые числа: формат берётся из источника, если у ячейки своего нет.
-  if (!plan.writes.some((w) => w.fmt)) return;
+  if (plan.writes.some((w) => w.fmt)) keepFormats(wb, sheet, plan.writes);
+}
+
+function keepFormats(wb: Workbook, sheet: number, writes: { row: number; col: number; fmt?: string | null }[]): void {
   const m = wb.metaW(sheet);
-  for (const w of plan.writes) {
+  for (const w of writes) {
     if (!w.fmt) continue;
     const key = cellKey(w.row, w.col);
     const cur = m.cells.get(key) ?? {};
@@ -801,7 +804,7 @@ export const orderRowsLike = defineOp({
     const sorted = p.rest === 'start' ? [...rest, ...inList] : [...inList, ...rest];
     const newPos = Array.from({ length: rows }, (_, i) => i);
     sorted.forEach((oldIdx, pos) => (newPos[first + oldIdx] = first + pos));
-    wb.mutate(() => wb.hf.setRowOrder(sheet, newPos));
+    wb.reorderRows(sheet, newPos);
     remapAxis(wb.metaW(sheet), 'row', (i) => (i < newPos.length ? newPos[i] : i));
     return {
       description: t('op.orderRowsLike.done', {
@@ -869,6 +872,7 @@ export const appendRows = defineOp({
     let next = wb.size(to).rows;
     let skipped = 0;
     const done: { row: number; col: number }[] = [];
+    const formats: { row: number; col: number; fmt: string }[] = [];
     let count = 0;
     wb.mutate(() => {
       src.rows.forEach((srow, i) => {
@@ -886,11 +890,14 @@ export const appendRows = defineOp({
           if (v === null) continue;
           wb.hf.setCellContents({ sheet: to, row: next, col: m.t }, typeof v === 'string' ? protectText(v) : v);
           done.push({ row: src.rowIds[i], col: m.s });
+          if (src.fmts[i][m.s]) formats.push({ row: next, col: m.t, fmt: src.fmts[i][m.s]! });
         }
         next++;
         count++;
       });
     });
+    // Дописанная дата должна остаться датой, а не числом 46143.
+    if (formats.length) keepFormats(wb, to, formats);
     let moved = 0;
     if (p.move && done.length > 0) moved = clearSourceCells(wb, from, done);
     const notes: string[] = [];

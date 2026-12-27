@@ -1,6 +1,7 @@
 // Общие кусочки операций: схемы параметров и перенос блоков строк/столбцов через HyperFormula.
 import { z } from 'zod';
 import { parseSheetRange, rectToA1, type Rect } from '../address';
+import { moveRowsInBulk, removeRowsInBulk, type RowMove } from '../bulk-rows';
 import { OpError } from '../errors';
 import { t } from '../i18n';
 import { mergesCutBy, remapAxis, type Axis } from '../meta';
@@ -74,6 +75,12 @@ export function resolveMerges(
   }
 }
 
+/** С какого числа отдельных кусков строки выгоднее записать заново одним куском (bulk-rows.ts), чем двигать по одному. */
+const MANY_BLOCKS = 16;
+
+/** Есть ли в книге хоть одна формула. Без них строки удаляются быстро и по одной. */
+const anyFormula = (wb: Workbook) => wb.order.some((id) => wb.hf.getSheetFormulas(id).some((row) => row?.some(Boolean)));
+
 /**
  * Перемещает выбранные строки/столбцы (возможно, несмежные) так, чтобы они встали подряд
  * перед элементом с исходным индексом insertBefore (или в конец). Исходный порядок сохраняется.
@@ -107,26 +114,46 @@ export function moveAxisBlocks(wb: Workbook, sheet: number, axis: Axis, selected
     else blocks.push([i]);
   }
 
-  const cur = Array.from({ length: size }, (_, i) => i);
-  const hf = wb.hf;
-  wb.mutate(() => {
+  /** Куски переносятся по одному; возвращает итоговый порядок: место → прежний номер. */
+  const walk = (move: (start: number, n: number, target: number) => void): number[] => {
+    const cur = Array.from({ length: size }, (_, i) => i);
     for (const block of blocks) {
       const start = cur.indexOf(block[0]);
       const n = block.length;
       const target = anchor === -1 ? cur.length : cur.indexOf(anchor);
       if (target === start + n) continue; // уже на месте
-      if (axis === 'row') hf.moveRows(sheet, start, n, target);
-      else hf.moveColumns(sheet, start, n, target);
+      move(start, n, target);
       // Excel позволяет выделить больше строк, чем JavaScript принимает аргументов функции.
       const place = target > start ? target - n : target;
       if (target < start) cur.copyWithin(target + n, target, start);
       else cur.copyWithin(start, start + n, target);
       for (let i = 0; i < n; i++) cur[place + i] = block[i];
     }
-  });
+    return cur;
+  };
+
+  const hf = wb.hf;
+  let cur: number[] | undefined;
+  if (axis === 'row' && blocks.length > MANY_BLOCKS) {
+    const at = anchor === -1 ? size : anchor;
+    const next: number[] = [];
+    for (let i = 0; i < at; i++) if (!sel.has(i)) next.push(i);
+    for (const block of blocks) for (const i of block) next.push(i);
+    for (let i = at; i < size; i++) if (!sel.has(i)) next.push(i);
+    const moves = () => {
+      const list: RowMove[] = [];
+      walk((...m) => list.push(m));
+      return list;
+    };
+    if (moveRowsInBulk(wb, sheet, next, moves)) cur = next;
+  }
+  if (!cur)
+    wb.mutate(() => {
+      cur = walk((start, n, target) => (axis === 'row' ? hf.moveRows(sheet, start, n, target) : hf.moveColumns(sheet, start, n, target)));
+    });
 
   const newPos = new Array<number>(size);
-  cur.forEach((orig, pos) => (newPos[orig] = pos));
+  cur!.forEach((orig, pos) => (newPos[orig] = pos));
   remapAxis(wb.metaW(sheet), axis, (i) => (i < size ? newPos[i] : i));
 }
 
@@ -163,7 +190,8 @@ export function removeAxisItems(wb: Workbook, sheet: number, axis: Axis, items: 
       last[1]++;
     } else blocks.push([sorted[k], 1]);
   }
-  wb.mutate(() => {
+  const many = axis === 'row' && blocks.length > MANY_BLOCKS;
+  if (!many || !anyFormula(wb) || !removeRowsInBulk(wb, sheet, sorted, (r) => countBelow(sorted, r))) wb.mutate(() => {
     for (let i = 0; i < blocks.length; i += 4096) {
       const chunk = blocks.slice(i, i + 4096);
       if (axis === 'row') wb.hf.removeRows(sheet, ...chunk);

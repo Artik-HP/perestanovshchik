@@ -1,14 +1,14 @@
 // Команда для ИИ целиком: структура книги → модель → проверка → выполнение одним действием.
 // Не зависит от Electron: главный процесс передаёт сюда канал к ядру и клиент OpenRouter,
 // а автотесты — сервис ядра напрямую и клиент, направленный на подменный сервер.
-import type { CommandResult, CoreApi } from '../service/types';
+import type { CommandResult, CoreApi, OpCallDTO } from '../service/types';
 import type { AiCommandRequest } from '../shared/ai';
 import { TRANSFER_TOOL } from '../core/ai-transfer';
 import { runAgent, type AgentOutcome } from './agent';
 import { AiError, type ChatResponse } from './openrouter';
 
 export interface AiCommandDeps {
-  core: Pick<CoreApi, 'aiContext' | 'aiTools' | 'checkCalls' | 'execute' | 'aiTransfer'>;
+  core: Pick<CoreApi, 'aiContext' | 'aiTools' | 'checkCalls' | 'matchValues' | 'execute' | 'aiTransfer'>;
   chat(body: Record<string, unknown>, signal?: AbortSignal): Promise<ChatResponse>;
   model: string;
   modelParams: string[];
@@ -19,6 +19,9 @@ export interface AiCommandDeps {
   /** Резервная модель: ей передаётся команда, с которой основная не справилась. */
   strong?: { model: string; modelParams: string[] };
   recent?: string[];
+  dialog?: { text: string; reply: string };
+  /** План модели её словами — для следующих команд («то же самое с Суммой»). Значений ячеек в нём нет. */
+  onPlan?(calls: OpCallDTO[]): void;
 }
 
 /** Сбои самой модели, при которых имеет смысл спросить другую. Нет сети, ключа, денег — другая модель не поможет. */
@@ -37,6 +40,7 @@ export async function aiCommand(d: AiCommandDeps, req: AiCommandRequest): Promis
       context,
       text: req.text,
       recent: d.recent,
+      dialog: d.dialog,
       maxTokens: d.maxTokens,
       signal: d.signal,
     });
@@ -45,7 +49,7 @@ export async function aiCommand(d: AiCommandDeps, req: AiCommandRequest): Promis
     switch (out.kind) {
       case 'noAction':
       case 'failed':
-        return { ok: false, kind: 'ai', message: out.message, code: out.kind, ai };
+        return { ok: false, kind: 'ai', message: out.message, code: out.kind, ...(out.kind === 'noAction' && out.reply ? { reply: out.reply } : {}), ai };
       case 'ask':
         return { ok: false, kind: 'error', error: out.error, calls: out.calls, ai };
       case 'calls': {
@@ -53,14 +57,23 @@ export async function aiCommand(d: AiCommandDeps, req: AiCommandRequest): Promis
         if (out.calls.length === 1 && out.calls[0].op === TRANSFER_TOOL) {
           if (!req.plan && d.signal?.aborted) throw new AiError('cancelled');
           const r = await d.core.aiTransfer(req.docId, req.sheet, out.calls[0].params, req.text, req.plan);
+          if (r.ok) d.onPlan?.(out.calls);
           return r.ok || r.kind === 'error' || r.kind === 'plan' ? { ...r, ai } : r;
         }
-        if (req.plan) return { ok: false, kind: 'plan', steps: out.steps, calls: out.calls, by: 'ai', ai };
+        // «отгруженные» → «Отгружен»: модель ячеек не видела, нужное написание находится здесь.
+        const calls = await d.core.matchValues(req.docId, out.calls, req.sheet);
+        if (req.plan) {
+          const again = JSON.stringify(calls) === JSON.stringify(out.calls) ? null : await d.core.checkCalls(req.docId, calls, req.sheet);
+          return { ok: false, kind: 'plan', steps: again?.ok ? again.steps : out.steps, calls, by: 'ai', ai };
+        }
         // Остановили, пока модель думала, — ничего не применяем.
         if (d.signal?.aborted) throw new AiError('cancelled');
-        const r = await d.core.execute(req.docId, { label: req.text, calls: out.calls, mergePolicy: 'expand', askOverwrite: false });
-        if (r.ok) return { ok: true, report: r.report, doc: r.doc, by: 'ai', ai };
-        return { ok: false, kind: 'error', error: 'error' in r ? r.error : { message: '' }, calls: out.calls, ai };
+        const r = await d.core.execute(req.docId, { label: req.text, calls, mergePolicy: 'expand', askOverwrite: false });
+        if (r.ok) {
+          d.onPlan?.(out.calls);
+          return { ok: true, report: r.report, doc: r.doc, by: 'ai', ai };
+        }
+        return { ok: false, kind: 'error', error: 'error' in r ? r.error : { message: '' }, calls, ai };
       }
     }
   } catch (e) {

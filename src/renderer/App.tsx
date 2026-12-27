@@ -32,7 +32,7 @@ import { CommandBar, CommandLog, type CommandBarHandle, type LogEntry } from './
 import { HelpDialog } from './help';
 import { destinationFields, destinationOf, FormDialog, KeyTransferDialog, reportFilterOptions, type FormValues, type KeyDialogResult } from './transfer-dialogs';
 import type { ReportFilter } from '../service/types';
-import { MENU } from '../shared/commands';
+import { MENU, TEMPLATE_COMMANDS } from '../shared/commands';
 import { TipLayer } from './tips';
 import {
   MAX_COL,
@@ -1016,6 +1016,8 @@ export function App() {
       splitView: docs.length > 0,
       commandBar: has,
       templates: has,
+      ...Object.fromEntries(Object.keys(TEMPLATE_COMMANDS).map((cmd) => [cmd, has])),
+      collectSheets: has && doc!.sheets.length > 1,
       recordRecipe: has || recording !== null,
       switchPane: panes.length > 1,
     } as Record<string, boolean>;
@@ -1070,8 +1072,8 @@ export function App() {
     }
   };
 
-  const openTemplates = async () => {
-    const r = await openForm<TemplateResult>((done) => <TemplatesDialog env={templateEnv()} explain={explain} onDone={done} />);
+  const openTemplates = async (start?: string) => {
+    const r = await openForm<TemplateResult>((done) => <TemplatesDialog start={start} env={templateEnv()} explain={explain} onDone={done} />);
     if (!r) return;
     if (r.action === 'run') await runCommand(r.text);
     else if (r.action === 'insert') cmdBar.current?.insert(r.text);
@@ -1219,6 +1221,22 @@ export function App() {
         }
         case 'templates':
           await openTemplates();
+          return;
+        case 'topRows':
+        case 'everyNth':
+        case 'rowsByText':
+        case 'columnsToSheet':
+        case 'blankColumns':
+        case 'splitColumn':
+        case 'joinColumns':
+        case 'wrapList':
+        case 'columnsToRows':
+        case 'rowsToColumns':
+        case 'combineRows':
+        case 'shiftTable':
+        case 'copySheet':
+        case 'collectSheets':
+          await openTemplates(TEMPLATE_COMMANDS[cmd]);
           return;
         case 'phrases':
           await openPhrases();
