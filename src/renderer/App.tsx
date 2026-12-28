@@ -1,5 +1,5 @@
 // Главное окно: файлы, листы, таблица, панели. Каждое действие сводится к вызову операции каталога.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Rect } from '../core/address';
 import { t } from '../core/i18n';
 import { colToLetters, lettersToCol, parseSheetRange } from '../core/address';
@@ -227,7 +227,8 @@ export function App() {
     [],
   );
 
-  useEffect(() => {
+  // Layout-эффект: тема должна смениться до того, как таблица перерисуется и прочтёт цвета.
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem('theme', theme);
   }, [theme]);

@@ -56,6 +56,14 @@ function css(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
+/** Цвет текста на заливке из файла: в тёмной теме светлый текст на светлой заливке не виден. */
+function textOn(bg: string, fallback: string): string {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(bg);
+  if (!m) return fallback;
+  const [r, g, b] = m.slice(1).map((x) => parseInt(x, 16));
+  return 0.299 * r + 0.587 * g + 0.114 * b > 140 ? '#172038' : '#ffffff';
+}
+
 export const Grid = forwardRef<GridHandle, Props>(function Grid(p, ref) {
   const scroller = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -235,7 +243,7 @@ export const Grid = forwardRef<GridHandle, Props>(function Grid(p, ref) {
       if (!cell || cell[2] === '') return;
       const size = (st?.size ?? 11) * (4 / 3) * zoom;
       ctx.font = `${st?.i ? 'italic ' : ''}${st?.b ? 'bold ' : ''}${size || fontSize}px Calibri, "Segoe UI", Arial, sans-serif`;
-      ctx.fillStyle = st?.color ?? color.text;
+      ctx.fillStyle = st?.color ?? (st?.bg ? textOn(st.bg, color.text) : color.text);
       const align = st?.h ?? (cell[4] ? 'right' : 'left');
       const pad = 3 * zoom;
       ctx.save();
