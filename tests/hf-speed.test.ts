@@ -108,27 +108,46 @@ describe('Перенос множества разбросанных строк'
     }
     expect(performance.now() - start).toBeLessThan(10_000);
   }, 60_000);
+
+  it('диапазон в формуле не замедляет перенос 15 000 разбросанных строк', () => {
+    const cells = rows(30000);
+    cells[1][3] = '=SUM(B2:B30001)';
+    const wb = Workbook.create([{ name: 'Л', cells }, { name: 'Ф', cells: [["=SUM('Л'!B3:B20000)"]] }]);
+    const history = new History(wb);
+    const start = performance.now();
+    history.execute('тест', [{ op: 'moveRowsByCondition', params: { sheet: 'Л', conditions: [{ column: 'Статус', op: 'eq', value: 'да' }], to: 'end' } }]);
+    history.undo();
+    expect(performance.now() - start).toBeLessThan(5_000);
+  }, 60_000);
 });
 
 describe('Разбросанные строки и формулы', () => {
   const N = 90;
-  /** named: именованное выражение заставляет идти обычным путём, по одному куску. */
-  const make = (seed: number, named: boolean) => {
+  /** slow: ссылка на строки целиком («9:10») заставляет идти обычным путём, по одному куску. */
+  const make = (seed: number, slow: boolean) => {
     const roll = dice(seed * 104729);
     const line = () => 2 + roll(N);
     const pair = () => [line(), line()].sort((a, b) => a - b);
     const cells: RawCellContent[][] = [['Т', 'Ц', 'К', 'Сумма', 'Флаг', 'Ссылка']];
     for (let i = 0; i < N; i++) {
       const [a, b] = pair();
-      const kinds = [`=B${line()}`, `=$B$${line()}+1`, `=SUM(B${a}:C${b})`, `=SUM(B$2:B${i + 2})`, `='Ф'!A${1 + roll(5)}*2`, `=IF(B${line()}>3,"B2:B5",C${line()})`, 7];
+      const kinds = [`=B${line()}`, `=$B$${line()}+1`, `=SUM(B${a}:C${b})`, `=SUM(B$2:B${i + 2})`, `='Ф'!A${1 + roll(5)}*2`, `=IF(B${line()}>3,"B2:B5",C${line()})`, 7, '=SUM(B:B)', '=SUM(Prices)+Rate_x'];
       cells.push([`т${i}`, i, roll(9), `=B${i + 2}*C${i + 2}`, roll(2) ? 'да' : 'нет', kinds[roll(kinds.length)]]);
     }
     const [a, b] = pair();
-    const wb = Workbook.create([{ name: 'Л', cells }, { name: 'Ф', cells: [[`=SUM('Л'!B2:B${N + 1})`], [`='Л'!D${line()}`], [`=SUM('Л'!C${a}:D${b})`], [5], ['=A4+1']] }]);
-    if (named) wb.hf.addNamedExpression('Rate_x', 5);
+    const wb = Workbook.create([{ name: 'Л', cells }, { name: 'Ф', cells: [[`=SUM('Л'!B2:B${N + 1})`], [`='Л'!D${line()}`], [`=SUM('Л'!C${a}:D${b})`], [5], ['=A4+1'], ['=SUM(Prices)'], ["=COUNTA('Л'!E:E)"]] }, ...(slow ? [{ name: 'Путь', cells: [[1], [`=SUM('Путь'!9:10)`]] }] : [])]);
+    const [c, d] = pair();
+    wb.hf.addNamedExpression('Prices', `='Л'!$B$${c}:$B$${d}`);
+    wb.hf.addNamedExpression('Rate_x', 5);
     return { wb, history: new History(wb) };
   };
-  const all = (wb: Workbook) => wb.order.map((id) => [wb.sheetName(id), wb.hf.getSheetFormulas(id).map((r) => r.map((x) => x ?? null)), wb.hf.getSheetValues(id)]);
+  const all = (wb: Workbook) => [...['Prices', 'Rate_x'].map((n) => wb.hf.getNamedExpressionFormula(n) ?? wb.hf.getNamedExpressionValue(n)), ...wb.order.filter((id) => wb.sheetName(id) !== 'Путь').map((id) => [wb.sheetName(id), wb.hf.getSheetFormulas(id).map((r) => r.map((x) => x ?? null)), wb.hf.getSheetValues(id)])];
+
+  it('книга со ссылкой на строки целиком действительно идёт обычным путём', () => {
+    const { wb } = make(1, true);
+    wb.beginTx();
+    expect(sortRowsInBulk(wb, 0, Array.from({ length: N + 1 }, (_, i) => i))).toBe(false);
+  });
 
   it.each(Array.from({ length: 12 }, (_, i) => i + 1))('ссылки и значения такие же, как при переносе по одному куску (набор %i)', (seed) => {
     const byFlag = (to: unknown) => ({ op: 'moveRowsByCondition', params: { sheet: 'Л', conditions: [{ column: 'Флаг', op: 'eq', value: 'да' }], to } });
@@ -143,6 +162,17 @@ describe('Разбросанные строки и формулы', () => {
       fast.history.redo();
       expect(all(fast.wb)).toEqual(all(slow.wb));
     }
+  });
+
+  it.each([1, 2, 3, 4, 5, 6])('пустые строки одним куском дают то же, что вставка по одной (набор %i)', (seed) => {
+    const [fast, slow] = [make(seed, false), make(seed, true)];
+    const before = all(fast.wb);
+    for (const x of [fast, slow]) x.history.execute('тест', [{ op: 'spaceRows', params: { sheet: 'Л', every: 2 + (seed % 3) } }]);
+    expect(all(fast.wb)).toEqual(all(slow.wb));
+    fast.history.undo();
+    expect(all(fast.wb)).toEqual(before);
+    fast.history.redo();
+    expect(all(fast.wb)).toEqual(all(slow.wb));
   });
 
   it.each([1, 2, 3, 4, 5, 6])('сортировка одним куском даёт то же, что setRowOrder библиотеки (набор %i)', (seed) => {

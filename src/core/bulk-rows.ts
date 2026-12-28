@@ -2,8 +2,8 @@
 // HyperFormula двигает каждый кусок отдельно и каждый раз правит все формулы книги, а при отмене делает
 // это снова: на 2000 строк с формулой в каждой Ctrl+Z занимал почти минуту. Здесь новый порядок строк и новые
 // ссылки вычисляются сразу целиком, по тем же правилам, и записываются одним куском.
-// Если в книге есть то, что по тексту формулы не переписать (имена, формулы массива, ссылки на целые
-// строки и столбцы, ссылка на удаляемую ячейку), функции возвращают false — и работает обычный путь.
+// Если в книге есть то, что по тексту формулы не переписать (формулы массива, ссылки на целые
+// строки, ссылка на удаляемую ячейку), функции возвращают false — и работает обычный путь.
 import type { RawCellContent } from 'hyperformula';
 import { formatRef, rewriteRefs, shiftRelative } from './formula-refs';
 import type { Workbook } from './workbook';
@@ -18,44 +18,77 @@ interface RowMap {
   cutFrom: number;
 }
 
-/** «A:A», «2:5» — такие ссылки rewriteRefs не разбирает. */
-const WHOLE_AXIS_RE = /(^|[^\wА-Яа-яЁё$.])(\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?\d+:\$?\d+)(?![\wА-Яа-яЁё(])/; // i18n-ok: буквы имён листов
+/** «2:5» — такие ссылки rewriteRefs не разбирает. «A:A» остаётся в тексте как есть: перестановка строк её не меняет. */
+const WHOLE_ROWS_RE = /(^|[^\wА-Яа-яЁё$.])\$?\d+:\$?\d+(?![\wА-Яа-яЁё(])/; // i18n-ok: буквы имён листов
 const key = (sheet: number, row: number, col: number) => `${sheet}:${row}:${col}`;
 
-/** Формулы книги, которые изменятся: адрес → новый текст. null — переписать по тексту нельзя. */
-function rewriteAll(wb: Workbook, sheet: number, map: RowMap): Map<string, { sheet: number; row: number; col: number; text: string }> | null {
-  if (wb.hf.listNamedExpressions().length > 0) return null;
-  const out = new Map<string, { sheet: number; row: number; col: number; text: string }>();
+type Texts = Map<string, { sheet: number; row: number; col: number; text: string }>;
+
+/** Имена диапазонов книги и отдельных листов. */
+function namesOf(wb: Workbook): { name: string; scope?: number; formula: string }[] {
+  const out: { name: string; scope?: number; formula: string }[] = [];
+  for (const scope of [undefined, ...wb.order])
+    for (const name of wb.hf.listNamedExpressions(scope)) {
+      const formula = wb.hf.getNamedExpressionFormula(name, scope);
+      if (formula) out.push({ name, scope, formula });
+    }
+  return out;
+}
+
+/** Формулы книги и имена диапазонов, которые изменятся, с новым текстом. null — переписать по тексту нельзя. */
+function rewriteAll(wb: Workbook, sheet: number, map: RowMap): { texts: Texts; names: { name: string; scope?: number; formula: string }[] } | null {
+  const out: Texts = new Map();
   const ids = new Map(wb.order.map((id) => [wb.sheetName(id).toLowerCase(), id]));
+  /** Новый текст формулы с листа host; touched — ссылка попала в отрезаемый низ листа. */
+  const rewrite = (f: string, host: number | undefined): { text: string; touched: boolean } | null => {
+    let lost = false;
+    let touched = false;
+    const text = rewriteRefs(f, (ref) => {
+      if ((ref.sheet === undefined ? host : ids.get(ref.sheet.toLowerCase())) !== sheet) return null;
+      const { r1, r2 } = ref.rect;
+      if (r2 >= map.cutFrom) touched = true;
+      const one = ref.isRange ? null : map.cell(r1);
+      const to = ref.isRange ? map.range(r1, r2) : one === null ? null : ([one, one] as const);
+      if (!to) {
+        lost = true;
+        return null;
+      }
+      if (to[0] === r1 && to[1] === r2) return null;
+      return formatRef({ ...ref, rect: { ...ref.rect, r1: to[0], r2: to[1] } }, ref.sheet);
+    });
+    return lost ? null : { text, touched };
+  };
   for (const host of wb.order) {
     const formulas = wb.hf.getSheetFormulas(host);
     for (let row = 0; row < formulas.length; row++) {
       for (let col = 0; col < (formulas[row]?.length ?? 0); col++) {
         const f = formulas[row][col];
         if (!f) continue;
-        if (WHOLE_AXIS_RE.test(f) || wb.hf.isCellPartOfArray({ sheet: host, row, col })) return null;
-        let lost = false;
-        let touched = false;
-        const text = rewriteRefs(f, (ref) => {
-          if ((ref.sheet === undefined ? host : ids.get(ref.sheet.toLowerCase())) !== sheet) return null;
-          const { r1, r2 } = ref.rect;
-          if (r2 >= map.cutFrom) touched = true;
-          const one = ref.isRange ? null : map.cell(r1);
-          const to = ref.isRange ? map.range(r1, r2) : one === null ? null : ([one, one] as const);
-          if (!to) {
-            lost = true;
-            return null;
-          }
-          if (to[0] === r1 && to[1] === r2) return null;
-          return formatRef({ ...ref, rect: { ...ref.rect, r1: to[0], r2: to[1] } }, ref.sheet);
-        });
-        if (lost) return null;
-        if (touched || text !== f) out.set(key(host, row, col), { sheet: host, row, col, text });
+        if (WHOLE_ROWS_RE.test(f) || wb.hf.isCellPartOfArray({ sheet: host, row, col })) return null;
+        const next = rewrite(f, host);
+        if (!next) return null;
+        if (next.touched || next.text !== f) out.set(key(host, row, col), { sheet: host, row, col, text: next.text });
       }
     }
   }
-  return out;
+  const names: { name: string; scope?: number; formula: string }[] = [];
+  for (const n of namesOf(wb)) {
+    // Относительная ссылка в имени зависит от места, где имя использовано, — её тексту верить нельзя.
+    let relative = WHOLE_ROWS_RE.test(n.formula);
+    rewriteRefs(n.formula, (ref) => {
+      if (!ref.abs.r1 || !ref.abs.r2) relative = true;
+      return null;
+    });
+    const next = relative ? null : rewrite(n.formula, undefined);
+    if (!next) return null;
+    if (next.touched || next.text !== n.formula) names.push({ ...n, formula: next.text });
+  }
+  return { texts: out, names };
 }
+
+const writeNames = (wb: Workbook, names: { name: string; scope?: number; formula: string }[]) => {
+  for (const n of names) wb.hf.changeNamedExpression(n.name, n.formula, n.scope);
+};
 
 /** Строки листа в новом порядке, с уже переписанными формулами. */
 function rowsOf(wb: Workbook, sheet: number, order: number[], texts: Map<string, { text: string }>): RawCellContent[][] {
@@ -76,8 +109,9 @@ export function moveRowsInBulk(wb: Workbook, sheet: number, next: number[], move
     if (!hit) seen.set(k, (hit = (list ??= moves()).reduce<[number, number]>(([a, b], m) => moveRange(a, b, m), [r1, r2])));
     return hit;
   };
-  const texts = rewriteAll(wb, sheet, { cell: (r) => (r < size ? place[r] : r), range, cutFrom: Infinity });
-  if (!texts) return false;
+  const all = rewriteAll(wb, sheet, { cell: (r) => (r < size ? place[r] : r), range, cutFrom: Infinity });
+  if (!all) return false;
+  const { texts, names } = all;
   let lo = 0;
   while (lo < size && next[lo] === lo) lo++;
   let hi = size - 1;
@@ -87,6 +121,7 @@ export function moveRowsInBulk(wb: Workbook, sheet: number, next: number[], move
   wb.mutate(() => {
     wb.hf.setCellContents({ sheet, row: lo, col: 0 }, grid);
     for (const x of texts.values()) if (x.sheet !== sheet || x.row < lo || x.row > hi) wb.hf.setCellContents({ sheet: x.sheet, row: x.row, col: x.col }, x.text);
+    writeNames(wb, names);
   });
   return true;
 }
@@ -126,7 +161,7 @@ export function sortRowsInBulk(wb: Workbook, sheet: number, newPos: number[]): b
     for (let col = 0; col < cols; col++) {
       const f = wb.hf.getCellFormula({ sheet, row, col });
       if (f === undefined) line.push(wb.raw(sheet, row, col));
-      else if (WHOLE_AXIS_RE.test(f) || wb.hf.isCellPartOfArray({ sheet, row, col })) return false;
+      else if (WHOLE_ROWS_RE.test(f) || wb.hf.isCellPartOfArray({ sheet, row, col })) return false;
       else line.push(shiftRelative(f, to - row, 0));
     }
     grid.push(line);
@@ -145,8 +180,9 @@ export function removeRowsInBulk(wb: Workbook, sheet: number, removed: number[],
     return a <= b ? [a, b] : null;
   };
   const cut = rows - removed.length;
-  const texts = rewriteAll(wb, sheet, { cell: (r) => (gone.has(r) ? null : r - below(r)), range, cutFrom: cut });
-  if (!texts) return false;
+  const all = rewriteAll(wb, sheet, { cell: (r) => (gone.has(r) ? null : r - below(r)), range, cutFrom: cut });
+  if (!all) return false;
+  const { texts, names } = all;
   const first = removed[0];
   const kept: number[] = [];
   for (let r = first; r < rows; r++) if (!gone.has(r)) kept.push(r);
@@ -156,6 +192,26 @@ export function removeRowsInBulk(wb: Workbook, sheet: number, removed: number[],
     wb.hf.removeRows(sheet, [cut, removed.length]);
     if (grid.length) wb.hf.setCellContents({ sheet, row: first, col: 0 }, grid);
     for (const x of texts.values()) if (x.sheet !== sheet || x.row < first) wb.hf.setCellContents({ sheet: x.sheet, row: x.row, col: x.col }, x.text);
+    writeNames(wb, names);
+  });
+  return true;
+}
+
+/** Пустые строки перед строками gaps (по возрастанию, прежняя нумерация). place(r) — новое место строки r. */
+export function insertRowsInBulk(wb: Workbook, sheet: number, gaps: number[], place: (row: number) => number): boolean {
+  // Вставка внутри диапазона раздвигает его, вставка перед ним — сдвигает: это и есть места его крайних строк.
+  const all = rewriteAll(wb, sheet, { cell: place, range: (r1, r2) => [place(r1), place(r2)], cutFrom: Infinity });
+  if (!all) return false;
+  const { texts, names } = all;
+  const { rows, cols } = wb.size(sheet);
+  const first = gaps[0];
+  const lines = rowsOf(wb, sheet, Array.from({ length: rows - first }, (_, i) => first + i), texts);
+  const grid = Array.from({ length: place(rows - 1) - first + 1 }, () => new Array<RawCellContent>(cols).fill(null));
+  lines.forEach((line, i) => (grid[place(first + i) - first] = line));
+  wb.mutate(() => {
+    wb.hf.setCellContents({ sheet, row: first, col: 0 }, grid);
+    for (const x of texts.values()) if (x.sheet !== sheet || x.row < first) wb.hf.setCellContents({ sheet: x.sheet, row: x.row, col: x.col }, x.text);
+    writeNames(wb, names);
   });
   return true;
 }

@@ -13,6 +13,7 @@ import type { CondOp, Condition } from './condition-schema';
 import { shopAction } from './shop-commands';
 import { parseTransfer, type ParsedTransfer } from './free-transfer';
 import { partOfHeader, dropLinks, dropSlangVerb, NUMBER_WORDS, fixTypos, plainWords, realHeaders } from './everyday';
+import { arrangeRules } from './arrange-commands';
 import { reshapeRules } from './reshape-commands';
 import { rephrase } from './speech';
 import { looseKey, norm, splitList, stem, stemPhrase, unquote } from './words';
@@ -95,11 +96,13 @@ const START = /^(?:в\s+(?:самое\s+)?начало|наверх|в\s+сам�
 const END = /^(?:в\s+(?:самый\s+)?конец|вниз|в\s+самый\s+низ|в\s+низ|последними?|вправо)$/i;
 
 /** «на лист Архив», «в конец» → куда перенести строки; '' → undefined (по умолчанию); не разобрано → null. */
-export function targetOf(text: string, ctx: ParseContext): { sheet: string } | 'start' | 'end' | undefined | null {
+export function targetOf(text: string, ctx: ParseContext): { sheet: string } | { before: number } | { after: number } | 'start' | 'end' | undefined | null {
   const t = text.trim();
   if (!t) return undefined;
   if (START.test(t)) return 'start';
   if (END.test(t)) return 'end';
+  const row = /^(перед|после|за)\s+строк[а-яё]+\s+(\d+)$/i.exec(t);
+  if (row) return /^перед/i.test(row[1]) ? { before: +row[2] } : { after: +row[2] };
   const m = /^(?:на|в)\s+лист[а-яё]*\s+(.+)$/i.exec(t);
   const name = m ? unquote(m[1]) : '';
   return name ? { sheet: ctx.sheets.find((x) => norm(x) === norm(name)) ?? name } : null;
@@ -249,7 +252,7 @@ function sheetRef(raw: string, ctx: ParseContext): string | null {
 }
 
 /** «Остаток = 0 и Статус пусто» → условия и способ объединения; null — часть не разобрана. */
-function parseConditions(text: string, ctx: ParseContext): { conds: Condition[]; join: 'and' | 'or' } | null {
+export function parseConditions(text: string, ctx: ParseContext): { conds: Condition[]; join: 'and' | 'or' } | null {
   const parts = [''];
   for (const [i, span] of text.split(/(«[^»]*»|"[^"]*"|'[^']*')/).entries()) {
     const clauses = i % 2 ? [span] : foldOrEqual(span).split(/\s+(и|или)\s+/i);
@@ -527,7 +530,7 @@ const rules: Rule[] = [
   },
   // По условию: «строки где Остаток = 0 на лист Архив», «… в конец».
   (s, ctx) => {
-    const m = /^(скопируй(?:те)?\s+|скопировать\s+|копируй\s+|продублируй\s+)?(?:все\s+)?(?:строк[аиу]?|записи)\s*,?\s+(?:где|в\s+которых|у\s+которых|если)\s+(.+?)\s+(на\s+лист|в\s+лист|на\s+новый\s+лист|в\s+(?:самое\s+)?начало|в\s+(?:самый\s+)?конец|наверх|вниз)\s*(.*)$/i.exec(s);
+    const m = /^(скопируй(?:те)?\s+|скопировать\s+|копируй\s+|продублируй\s+)?(?:все\s+)?(?:строк[аиу]?|записи)\s*,?\s+(?:где|в\s+которых|у\s+которых|если)\s+(.+?)\s+(на\s+лист|в\s+лист|на\s+новый\s+лист|в\s+(?:самое\s+)?начало|в\s+(?:самый\s+)?конец|наверх|вниз|(?:перед|после)\s+строк[а-яё]+\s+\d+$)\s*(.*)$/i.exec(s);
     if (!m) return null;
     const copy = !!m[1];
     m.splice(1, 1); // дальше — как у переноса: [1] условия, [2] куда, [3] имя листа
@@ -543,7 +546,7 @@ const rules: Rule[] = [
       to = { sheet: ctx.sheets.find((x) => norm(x) === norm(sheet)) ?? sheet };
     } else {
       if (m[3]) return null;
-      to = START.test(dest) ? 'start' : 'end';
+      to = /строк/i.test(dest) ? targetOf(dest, ctx) : START.test(dest) ? 'start' : 'end';
     }
     const params: Record<string, unknown> = { sheet: ctx.sheet, conditions: conds, join, to };
     if (copy) params.copy = true;
@@ -829,7 +832,7 @@ function parsePhrase(text: string, ctx: ParseContext): ParseResult {
     part = rowWords(selectionWords(raw.replace(VERB, ''), ctx), ctx);
     if (!part) continue;
     const run = (phrase: string): OpCall[] | null => {
-      for (const r of [...reshapeRules, ...rules]) {
+      for (const r of [...arrangeRules, ...reshapeRules, ...rules]) {
         const found = r(phrase, ctx, raw);
         if (found) return found;
       }
@@ -867,7 +870,7 @@ export function closestExample(text: string, examples: string[]): string {
   return best;
 }
 
-const COLUMN_KEYS = new Set(['columns', 'column', 'before', 'after', 'order', 'key', 'fromKey', 'otherKey', 'likeKey', 'uniqueBy', 'rows', 'values', 'sum']);
+const COLUMN_KEYS = new Set(['columns', 'column', 'before', 'after', 'order', 'key', 'fromKey', 'otherKey', 'likeKey', 'uniqueBy', 'rows', 'values', 'sum', 'alternateBy', 'under', 'a', 'b', 'keep']);
 
 /**
  * Ответ на уточняющий вопрос: название столбца name в вызовах заменяется строгой буквой «#D».

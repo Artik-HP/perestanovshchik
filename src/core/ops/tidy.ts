@@ -1,27 +1,21 @@
 // Наведение порядка в таблице: дубликаты, пустые строки, строки по номерам, куски по N строк,
 // пустые ячейки значением сверху. Строки уезжают тем же способом, что и «Переместить по условию».
 import { z } from 'zod';
+import { cellKey } from '../address';
+import { protectText } from '../text';
 import { OpError } from '../errors';
 import { t } from '../i18n';
 import { isEmptyContent } from '../workbook';
 import { zColumn, zSheet, rowsLabel } from './common';
 import { expandRows, zRowSpec } from './axis';
-import { moveMatchedRows } from './condition';
+import { checkRowsTo, moveMatchedRows, sendRows, zRowsTo } from './condition';
 import { MAX_GROUPS, sheetNameFor } from './fill';
 import { normKey } from './keys';
 import { defineOp } from './types';
 
-/** Куда отправить отобранные строки: {sheet: имя}, «start» или «end». */
-const zTo = z
-  .union([z.object({ sheet: z.string().min(1).describe(t('schema.destSheet')) }), z.enum(['start', 'end'])])
-  .default('end')
-  .describe(t('schema.condTarget'));
+const zTo = zRowsTo.default('end').describe(t('schema.condTarget'));
 
 const zCopy = z.boolean().default(false).describe(t('schema.condCopy'));
-
-function checkCopy(p: { copy: boolean; to: unknown }): void {
-  if (p.copy && typeof p.to === 'string') throw new OpError('copyNeedsSheet');
-}
 
 // ───────────────────────── дубликаты ─────────────────────────
 
@@ -39,7 +33,7 @@ export const moveDuplicates = defineOp({
   check(wb, p) {
     const sheet = wb.sheetId(p.sheet);
     if (p.key) wb.resolveColumn(sheet, p.key);
-    checkCopy(p);
+    checkRowsTo(wb, sheet, p);
   },
   apply(wb, p) {
     const sheet = wb.sheetId(p.sheet);
@@ -76,8 +70,7 @@ export const moveBlankRows = defineOp({
   description: t('op.moveBlankRows.desc'),
   schema: z.object({ sheet: zSheet, to: zTo, copy: zCopy }),
   check(wb, p) {
-    wb.sheetId(p.sheet);
-    checkCopy(p);
+    checkRowsTo(wb, wb.sheetId(p.sheet), p);
   },
   apply(wb, p) {
     const sheet = wb.sheetId(p.sheet);
@@ -145,17 +138,17 @@ export const splitByCount = defineOp({
     const parts = Math.ceil(data / p.count);
     const own = wb.sheetName(sheet).toLowerCase();
     const base = p.prefix ?? t('op.splitByCount.prefix');
-    let moved = 0;
-    // Первый кусок остаётся на листе; каждый следующий по очереди уезжает на свой лист.
-    for (let i = 1; i < parts; i++) {
-      const start = first + p.count;
-      const end = Math.min(start + p.count, wb.size(sheet).rows);
-      const matched = Array.from({ length: end - start }, (_, k) => start + k);
-      let name = sheetNameFor(base, String(i + 1));
-      if (name.toLowerCase() === own) name = `${name.slice(0, 27)} (2)`;
-      moveMatchedRows(wb, sheet, matched, { sheet: name }, false, t('cond.part', { n: i + 1 }));
-      moved += matched.length;
-    }
+    // Первый кусок остаётся на листе; каждый следующий уезжает на свой лист.
+    const groups = Array.from({ length: parts - 1 }, (_, i) => {
+      const start = first + p.count * (i + 1);
+      const name = sheetNameFor(base, String(i + 2));
+      return {
+        rows: Array.from({ length: Math.min(p.count, first + data - start) }, (_, k) => start + k),
+        sheet: name.toLowerCase() === own ? `${name.slice(0, 27)} (2)` : name,
+      };
+    });
+    sendRows(wb, sheet, groups, false);
+    const moved = data - p.count;
     return { description: t('op.splitByCount.done', { count: p.count, sheets: parts - 1, rows: moved }), overwritten: 0, notes: [] };
   },
 });
@@ -169,6 +162,7 @@ export const fillDown = defineOp({
   schema: z.object({
     sheet: zSheet,
     columns: z.array(zColumn).optional().describe(t('schema.fillColumns')),
+    direction: z.enum(['down', 'up', 'right']).default('down').describe(t('schema.fillDirection')),
   }),
   check(wb, p) {
     const sheet = wb.sheetId(p.sheet);
@@ -179,21 +173,35 @@ export const fillDown = defineOp({
     const first = wb.hasHeader(sheet) ? 1 : 0;
     const { rows, cols } = wb.size(sheet);
     const list = p.columns?.length ? [...new Set(p.columns.map((c) => wb.resolveColumn(sheet, c)))] : Array.from({ length: cols }, (_, c) => c);
-    const writes: { row: number; col: number; value: string | number | boolean }[] = [];
-    for (const c of list) {
+    const writes: { row: number; col: number; value: string | number | boolean; from: [number, number] }[] = [];
+    /** Проходит ячейки по порядку: пустая получает последнее встреченное значение. */
+    const walk = (cells: Iterable<[number, number]>) => {
       let last: string | number | boolean | null = null;
-      for (let r = first; r < rows; r++) {
+      let from: [number, number] = [0, 0];
+      for (const [r, c] of cells) {
         if (!isEmptyContent(wb.raw(sheet, r, c))) {
           const v = wb.value(sheet, r, c);
           last = v === null || v === undefined || typeof v === 'object' || v === '' ? null : v;
-        } else if (last !== null) writes.push({ row: r, col: c, value: last });
+          from = [r, c];
+        } else if (last !== null) writes.push({ row: r, col: c, value: last, from });
       }
-    }
+    };
+    const data = Array.from({ length: Math.max(rows - first, 0) }, (_, i) => first + i);
+    if (p.direction === 'up') data.reverse();
+    if (p.direction === 'right') for (const r of data) walk([...list].sort((a, b) => a - b).map((c) => [r, c]));
+    else for (const c of list) walk(data.map((r) => [r, c]));
     const cl = list.map((c) => wb.colLabel(sheet, c)).join(', ');
     if (writes.length === 0) return { description: t('op.fillDown.none', { cols: cl }), overwritten: 0, notes: [] };
     wb.mutate(() => {
-      for (const w of writes) wb.hf.setCellContents({ sheet, row: w.row, col: w.col }, w.value);
+      for (const w of writes) wb.hf.setCellContents({ sheet, row: w.row, col: w.col }, typeof w.value === 'string' ? protectText(w.value) : w.value);
     });
-    return { description: t('op.fillDown.done', { cols: cl, count: writes.length }), overwritten: 0, notes: [] };
+    // Дата остаётся датой: пустая ячейка без своего оформления берёт формат числа у той, чьё значение получила.
+    const m = wb.metaW(sheet);
+    for (const w of writes) {
+      const numFmt = m.cells.get(cellKey(...w.from))?.style?.numFmt;
+      const own = m.cells.get(cellKey(w.row, w.col));
+      if (numFmt && !own?.style?.numFmt) m.cells.set(cellKey(w.row, w.col), { ...own, style: { ...own?.style, numFmt } });
+    }
+    return { description: t(p.direction === 'down' ? 'op.fillDown.done' : p.direction === 'up' ? 'op.fillDown.doneUp' : 'op.fillDown.doneRight', { cols: cl, count: writes.length }), overwritten: 0, notes: [] };
   },
 });

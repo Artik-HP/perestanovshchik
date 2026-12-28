@@ -1017,7 +1017,7 @@ export function App() {
       commandBar: has,
       templates: has,
       ...Object.fromEntries(Object.keys(TEMPLATE_COMMANDS).map((cmd) => [cmd, has])),
-      collectSheets: has && doc!.sheets.length > 1,
+      ...Object.fromEntries(['collectSheets', 'orderSheets', 'sheetsSideBySide', 'columnsLike'].map((cmd) => [cmd, has && doc!.sheets.length > 1])),
       recordRecipe: has || recording !== null,
       switchPane: panes.length > 1,
     } as Record<string, boolean>;
@@ -1113,6 +1113,7 @@ export function App() {
         const c = lettersToCol(ref.slice(1));
         return layout?.hasHeader && layout.headers[c] ? layout.headers[c] : ref;
       };
+      if (TEMPLATE_COMMANDS[cmd]) return openTemplates(TEMPLATE_COMMANDS[cmd]);
       switch (cmd) {
         case 'open': {
           const paths = await window.api.openDialog();
@@ -1221,22 +1222,6 @@ export function App() {
         }
         case 'templates':
           await openTemplates();
-          return;
-        case 'topRows':
-        case 'everyNth':
-        case 'rowsByText':
-        case 'columnsToSheet':
-        case 'blankColumns':
-        case 'splitColumn':
-        case 'joinColumns':
-        case 'wrapList':
-        case 'columnsToRows':
-        case 'rowsToColumns':
-        case 'combineRows':
-        case 'shiftTable':
-        case 'copySheet':
-        case 'collectSheets':
-          await openTemplates(TEMPLATE_COMMANDS[cmd]);
           return;
         case 'phrases':
           await openPhrases();

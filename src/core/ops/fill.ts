@@ -1,15 +1,13 @@
 // Перемещения значений внутри листа: из столбца в столбец (в пустые ячейки), сдвиг вверх без пустых,
 // группировка одинаковых строк и раскладка строк по листам.
 import { z } from 'zod';
-import { colToLetters } from '../address';
 import { OpError } from '../errors';
 import { t } from '../i18n';
-import { remapAxis } from '../meta';
 import { copyCells, relocate } from '../relocate';
 import { isEmptyContent } from '../workbook';
-import { checkNoRowMerges } from './axis';
+import { arrangeRows, checkNoRowMerges } from './axis';
 import { zColumn, zSheet } from './common';
-import { matchedRows, moveRowsByCondition, zCondition } from './condition';
+import { matchedRows, sendRows, zCondition } from './condition';
 import { normKey } from './keys';
 import { defineOp } from './types';
 
@@ -137,15 +135,12 @@ export const groupRows = defineOp({
     const order = new Map<string, number>();
     const rank = data.map((i) => {
       const k = normKey(wb.value(sheet, first + i, col));
-      if (!k) return Infinity;
+      if (!k) return rows;
       if (!order.has(k)) order.set(k, order.size);
       return order.get(k)!;
     });
     const sorted = [...data].sort((a, b) => rank[a] - rank[b] || a - b);
-    const newPos = Array.from({ length: rows }, (_, i) => i);
-    sorted.forEach((oldIdx, pos) => (newPos[first + oldIdx] = first + pos));
-    wb.reorderRows(sheet, newPos);
-    remapAxis(wb.metaW(sheet), 'row', (i) => (i < newPos.length ? newPos[i] : i));
+    arrangeRows(wb, sheet, sorted.map((i) => first + i));
     return { description: t('op.groupRows.done', { col: wb.colLabel(sheet, col), count: order.size }), overwritten: 0, notes: [] };
   },
 });
@@ -168,6 +163,7 @@ export const splitByColumn = defineOp({
     sheet: zSheet,
     column: zColumn,
     prefix: z.string().max(20).optional().describe(t('schema.splitPrefix')),
+    copy: z.boolean().default(false).describe(t('schema.condCopy')),
   }),
   check(wb, p) {
     const sheet = wb.sheetId(p.sheet);
@@ -181,42 +177,30 @@ export const splitByColumn = defineOp({
     if (groups.size === 0) throw new OpError('noMatches');
     if (groups.size > MAX_GROUPS) throw new OpError('tooManyGroups', { n: groups.size, max: MAX_GROUPS });
   },
-  apply(wb, p, ctx) {
+  apply(wb, p) {
     const sheet = wb.sheetId(p.sheet);
     const col = wb.resolveColumn(sheet, p.column);
     const first = wb.hasHeader(sheet) ? 1 : 0;
     const { rows } = wb.size(sheet);
-    // Значение группы (как написано в первой строке) и сколько в ней строк.
-    const groups = new Map<string, { display: string; count: number }>();
+    // Значение группы (как написано в первой строке) и её строки.
+    const groups = new Map<string, { display: string; rows: number[] }>();
     for (let r = first; r < rows; r++) {
       const v = wb.value(sheet, r, col);
       const k = normKey(v);
       if (!k) continue;
       const g = groups.get(k);
-      if (g) g.count++;
-      else groups.set(k, { display: String(v).trim(), count: 1 });
+      if (g) g.rows.push(r);
+      else groups.set(k, { display: String(v).trim(), rows: [r] });
     }
     const own = wb.sheetName(sheet).toLowerCase();
-    let moved = 0;
-    for (const { display, count } of groups.values()) {
-      let name = sheetNameFor(p.prefix ?? '', display);
-      if (name.toLowerCase() === own) name = `${name.slice(0, 27)} (2)`;
-      // Внутри листа строки переносит та же операция, что и «Переместить по условию».
-      moveRowsByCondition.apply(
-        wb,
-        {
-          sheet: wb.sheetName(sheet),
-          conditions: [{ column: `#${colToLetters(col)}`, op: 'eq', value: display }],
-          join: 'and',
-          to: { sheet: name },
-          copy: false,
-        },
-        ctx,
-      );
-      moved += count;
-    }
+    const parts = [...groups.values()].map((g) => {
+      const name = sheetNameFor(p.prefix ?? '', g.display);
+      return { rows: g.rows, sheet: name.toLowerCase() === own ? `${name.slice(0, 27)} (2)` : name };
+    });
+    sendRows(wb, sheet, parts, p.copy);
+    const moved = parts.reduce((n, g) => n + g.rows.length, 0);
     return {
-      description: t('op.splitByColumn.done', { col: wb.colLabel(sheet, col), sheets: groups.size, count: moved }),
+      description: t(p.copy ? 'op.splitByColumn.copied' : 'op.splitByColumn.done', { col: wb.colLabel(sheet, col), sheets: groups.size, count: moved }),
       overwritten: 0,
       notes: [],
     };

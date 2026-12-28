@@ -19,7 +19,7 @@ import { checkNoRowMerges } from './axis';
 import { zColumn, zSheet } from './common';
 import { fuzzyKeys } from '../similarity';
 import { compileLogic } from '../criteria';
-import { criterion, moveMatchedRows } from './condition';
+import { checkRowsTo, criterion, moveMatchedRows, zRowsTo } from './condition';
 import { defineOp } from './types';
 
 export type Scalar = string | number | boolean;
@@ -740,9 +740,7 @@ export const moveRowsByKey = defineOp({
     other: z.string().min(1).describe(t('schema.otherSheet')),
     otherKey: z.string().min(1).optional().describe(t('schema.fromKey')),
     when: z.enum(['present', 'absent']).default('absent').describe(t('schema.when')),
-    to: z
-      .union([z.object({ sheet: z.string().min(1).describe(t('schema.destSheet')) }), z.enum(['start', 'end'])])
-      .describe(t('schema.condTarget')),
+    to: zRowsTo,
     copy: z.boolean().default(false).describe(t('schema.condCopy')),
   }),
   check(wb, p) {
@@ -751,7 +749,7 @@ export const moveRowsByKey = defineOp({
     wb.resolveColumn(sheet, p.key);
     wb.resolveColumn(other, p.otherKey ?? p.key);
     if (sheet === other) throw new OpError('keySameSheet');
-    if (p.copy && typeof p.to === 'string') throw new OpError('copyNeedsSheet');
+    checkRowsTo(wb, sheet, p);
   },
   apply(wb, p) {
     const sheet = wb.sheetId(p.sheet);

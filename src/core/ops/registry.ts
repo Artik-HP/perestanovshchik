@@ -11,6 +11,8 @@ import { moveBlankRows, moveDuplicates, moveRowsToSheet, splitByCount, fillDown 
 import { appendRows, clearCells, importByKey, moveRowsByKey, orderRowsLike, transferByKey } from './keys';
 import { moveBlankColumns, moveColumnsToSheet, moveEveryNth, moveRowsByText, moveTopRows } from './pick';
 import { collectSheets, columnsToRows, combineRows, copySheet, joinColumns, rowsToColumns, splitColumn, wrapList } from './reshape';
+import { dealRows, mixRows, moveColumnsByText, moveRandomRows, moveRowsBetween, moveRowsNear, orderColumnsLike, shiftValues, sortColumnsByTotal, spaceRows, stackColumns, swapValues } from './arrange';
+import { columnsToSheets, insertTotals, orderSheets, sheetsSideBySide, splitToRows } from './sheets';
 import { copyRange, moveRange, moveSheet, swapRanges, transpose } from './ranges';
 import type { Operation } from './types';
 import { cutBlock, pasteClip } from '../transfer';
@@ -55,6 +57,23 @@ export const OPERATIONS: Operation[] = [
   columnsToRows,
   rowsToColumns,
   combineRows,
+  mixRows,
+  moveRandomRows,
+  moveRowsNear,
+  moveRowsBetween,
+  dealRows,
+  spaceRows,
+  orderColumnsLike,
+  sortColumnsByTotal,
+  moveColumnsByText,
+  stackColumns,
+  swapValues,
+  shiftValues,
+  splitToRows,
+  insertTotals,
+  columnsToSheets,
+  sheetsSideBySide,
+  orderSheets,
 ] as Operation[];
 
 /**

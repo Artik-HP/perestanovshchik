@@ -65,6 +65,21 @@ const ON_CURRENT_SHEET = new Set([
   'columnsToRows',
   'rowsToColumns',
   'combineRows',
+  'mixRows',
+  'moveRandomRows',
+  'moveRowsNear',
+  'moveRowsBetween',
+  'dealRows',
+  'spaceRows',
+  'orderColumnsLike',
+  'sortColumnsByTotal',
+  'moveColumnsByText',
+  'stackColumns',
+  'swapValues',
+  'shiftValues',
+  'splitToRows',
+  'insertTotals',
+  'columnsToSheets',
 ]);
 
 const normName = (s: string) => s.toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim(); // i18n-ok: ё → е
@@ -103,8 +118,9 @@ export function recipeCall(wb: Workbook, call: OpCall): OpCall {
   }
   const name = (r: string) => nameOf(wb, sheet, r);
   switch (call.op) {
+    case 'moveColumnsByText':
     case 'moveColumns': {
-      p.columns = (p.columns as string[]).map(name);
+      if (p.columns) p.columns = (p.columns as string[]).map(name);
       const tg = p.target as { before?: string; after?: string } | string;
       if (typeof tg === 'object') p.target = tg.before !== undefined ? { before: name(tg.before) } : { after: name(tg.after!) };
       break;
@@ -139,6 +155,8 @@ export function recipeCall(wb: Workbook, call: OpCall): OpCall {
     case 'moveColumnsToSheet':
     case 'joinColumns':
     case 'columnsToRows':
+    case 'sortColumnsByTotal':
+    case 'shiftValues':
       if (p.columns) p.columns = (p.columns as string[]).map(name);
       break;
     case 'moveDuplicates':
@@ -149,6 +167,7 @@ export function recipeCall(wb: Workbook, call: OpCall): OpCall {
     case 'moveTopRows':
     case 'splitColumn':
     case 'wrapList':
+    case 'splitToRows':
       p.column = name(p.column as string);
       break;
     case 'rowsToColumns':
@@ -159,6 +178,29 @@ export function recipeCall(wb: Workbook, call: OpCall): OpCall {
     case 'combineRows':
       p.key = (p.key as string[]).map(name);
       p.sum = (p.sum as string[]).map(name);
+      break;
+    case 'mixRows':
+      if (p.alternateBy) p.alternateBy = name(p.alternateBy as string);
+      break;
+    case 'spaceRows':
+      if (p.column) p.column = name(p.column as string);
+      break;
+    case 'stackColumns':
+      p.columns = (p.columns as string[]).map(name);
+      p.under = name(p.under as string);
+      break;
+    case 'swapValues':
+      p.a = name(p.a as string);
+      p.b = name(p.b as string);
+      if (p.conditions) p.conditions = (p.conditions as { column: string }[]).map((c) => ({ ...c, column: name(c.column) }));
+      break;
+    case 'insertTotals':
+      p.column = name(p.column as string);
+      p.sum = (p.sum as string[]).map(name);
+      break;
+    case 'columnsToSheets':
+      p.columns = (p.columns as string[]).map(name);
+      p.keep = (p.keep as string[]).map(name);
       break;
     case 'moveRowsByKey':
     case 'orderRowsLike':

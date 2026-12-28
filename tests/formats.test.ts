@@ -61,6 +61,23 @@ const CALLS: Record<string, unknown> = {
   columnsToRows: { columns: ['Остаток', 'Т9'], nameTitle: 'Магазин', valueTitle: 'Штук' },
   rowsToColumns: { rows: ['Артикул'], column: 'Товар', values: 'Остаток' },
   combineRows: { key: ['Товар'], sum: ['Остаток'] },
+  mixRows: { sheet: 'Лист' },
+  moveRandomRows: { count: 3, to: { sheet: 'Проверка' } },
+  moveRowsNear: { text: 'Кофе', near: 'Хліб' },
+  moveRowsBetween: { from: 'Кофе', to: { sheet: 'Раздел' } },
+  dealRows: { parts: 3 },
+  spaceRows: { every: 2 },
+  orderColumnsLike: { like: 'Другой' },
+  sortColumnsByTotal: { columns: ['Остаток', 'Т9'], descending: false },
+  moveColumnsByText: { text: 'Остаток', target: 'start' },
+  stackColumns: { columns: ['Т9'], under: 'Остаток' },
+  swapValues: { a: 'Цена', b: 'Остаток' },
+  shiftValues: { columns: ['Остаток'], by: 2 },
+  splitToRows: { column: 'Товар', separator: ' ' },
+  insertTotals: { column: 'Товар', sum: ['Остаток'] },
+  columnsToSheets: { columns: ['Остаток', 'Т9'], keep: ['Товар'] },
+  sheetsSideBySide: {},
+  orderSheets: { preset: 'reverse' },
 };
 
 type Outcome = Record<string, unknown>;

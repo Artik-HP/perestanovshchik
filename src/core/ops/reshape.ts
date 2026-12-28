@@ -20,20 +20,20 @@ import { normKey } from './keys';
 import { defineOp } from './types';
 
 /** Сколько новых столбцов может создать одна операция: больше — почти всегда ошибка в команде. */
-const MAX_NEW_COLUMNS = 200;
+export const MAX_NEW_COLUMNS = 200;
 const MAX_PARTS = 50;
 
-const zResultSheet = z.string().trim().min(1).optional().describe(t('schema.resultSheet'));
+export const zResultSheet = z.string().trim().min(1).optional().describe(t('schema.resultSheet'));
 
 // ───────────────────────── общие кусочки ─────────────────────────
 
-interface OutCell {
+export interface OutCell {
   v: RawCellContent;
   /** Оформление исходной ячейки: без него дата превратилась бы в число. */
   style?: CellMeta['style'];
 }
 
-const EMPTY: OutCell = { v: null };
+export const EMPTY: OutCell = { v: null };
 
 function content(v: CellValue): RawCellContent {
   if (v === null || v === undefined || v === '') return null;
@@ -43,20 +43,26 @@ function content(v: CellValue): RawCellContent {
 }
 
 /** Ячейка для результата: значение (формулы — уже посчитанные) и её оформление. */
-function outCell(wb: Workbook, sheet: number, row: number, col: number): OutCell {
+export function outCell(wb: Workbook, sheet: number, row: number, col: number): OutCell {
   return { v: content(wb.value(sheet, row, col)), style: wb.meta.get(sheet)!.cells.get(cellKey(row, col))?.style };
 }
 
-const text = (v: string, style?: CellMeta['style']): OutCell => ({ v: v === '' ? null : protectText(v), style });
+/** Больше знаков в ячейке Excel не хранит: такой файл он открыл бы с ошибкой. */
+const MAX_TEXT = 32_767;
+
+export function text(v: string, style?: CellMeta['style']): OutCell {
+  if (v.length > MAX_TEXT) throw new OpError('cellTooLong', { n: v.length, max: MAX_TEXT });
+  return { v: v === '' ? null : protectText(v), style };
+}
 
 /** Текст ячейки так, как его видит пользователь: дата — датой, а не числом. */
-function shown(wb: Workbook, sheet: number, row: number, col: number): string {
+export function shown(wb: Workbook, sheet: number, row: number, col: number): string {
   const fmt = wb.meta.get(sheet)!.cells.get(cellKey(row, col))?.style?.numFmt;
   return formatValue(wb.value(sheet, row, col), typeof fmt === 'string' ? fmt : undefined).trim();
 }
 
 /** Новый лист с готовой таблицей; занятое имя получает «(2)», чужой лист не затирается. */
-function writeSheet(wb: Workbook, name: string, grid: OutCell[][], widths: (number | undefined)[] = []): string {
+export function writeSheet(wb: Workbook, name: string, grid: OutCell[][], widths: (number | undefined)[] = []): string {
   const cols = grid.reduce((n, r) => Math.max(n, r.length), 0);
   if (grid.length > MAX_ROWS || cols > MAX_COLS) throw new OpError('resultTooBig', { rows: grid.length, cols });
   const free = freeSheetName(wb, sheetNameFor('', name));
@@ -92,7 +98,7 @@ function insertColumns(wb: Workbook, sheet: number, at: number, n: number): void
 }
 
 /** Есть ли формулы среди строк данных: в результате они станут значениями, об этом говорит отчёт. */
-function hasFormulas(wb: Workbook, sheet: number, cols: number[]): boolean {
+export function hasFormulas(wb: Workbook, sheet: number, cols: number[]): boolean {
   const { rows } = wb.size(sheet);
   return cols.some((c) => {
     for (let r = 0; r < rows; r++) if (wb.hf.getCellFormula({ sheet, row: r, col: c })) return true;
@@ -100,15 +106,15 @@ function hasFormulas(wb: Workbook, sheet: number, cols: number[]): boolean {
   });
 }
 
-const allColumns = (wb: Workbook, sheet: number) => Array.from({ length: wb.size(sheet).cols }, (_, c) => c);
-const title = (wb: Workbook, sheet: number, col: number) => wb.colLabel(sheet, col).replace(/^«|»$/g, '');
+export const allColumns = (wb: Workbook, sheet: number) => Array.from({ length: wb.size(sheet).cols }, (_, c) => c);
+export const title = (wb: Workbook, sheet: number, col: number) => wb.colLabel(sheet, col).replace(/^«|»$/g, '');
 
-function needHeader(wb: Workbook, sheet: number): void {
+export function needHeader(wb: Workbook, sheet: number): void {
   if (!wb.hasHeader(sheet)) throw new OpError('needHeader', { sheet: wb.sheetName(sheet) });
 }
 
 /** Столбцы операции: существуют в таблице, без повторов, в названном порядке. */
-function columnsIn(wb: Workbook, sheet: number, refs: string[]): number[] {
+export function columnsIn(wb: Workbook, sheet: number, refs: string[]): number[] {
   const { cols } = wb.size(sheet);
   const list = [...new Set(refs.map((r) => wb.resolveColumn(sheet, r)))];
   refs.forEach((r) => {
@@ -215,7 +221,7 @@ export const collectSheets = defineOp({
 // ───────────────────────── разделить столбец ─────────────────────────
 
 /** Число из куска текста: «12», «3,5». Артикул «007» и дата остаются текстом. */
-function piece(s: string): RawCellContent {
+export function piece(s: string): RawCellContent {
   if (s === '') return null;
   return /^-?(?:0|[1-9]\d{0,14})(?:[.,]\d+)?$/.test(s) ? Number(s.replace(',', '.')) : protectText(s);
 }
@@ -402,9 +408,16 @@ export const columnsToRows = defineOp({
 
 // ───────────────────────── строки в столбцы ─────────────────────────
 
-/** Складывает числа, а тексты перечисляет без повторов: так в одной клетке ничего не пропадает. */
+/** Что сделать с несколькими числами в одной ячейке. */
+const zHow = z.enum(['sum', 'avg', 'max', 'min', 'count', 'list']).default('sum').describe(t('schema.how'));
+type How = z.infer<typeof zHow>;
+
+/** Сводит числа в одно (сумма, среднее…), а тексты перечисляет без повторов: так в одной клетке ничего не пропадает. */
 class Cellful {
+  constructor(private readonly how: How = 'sum') {}
   private sum = 0;
+  private min = Infinity;
+  private max = -Infinity;
   private hasText = false;
   private labels: string[] = [];
   private first?: OutCell;
@@ -416,17 +429,24 @@ class Cellful {
     this.first ??= cell;
     const n = asNumber(value);
     if (n === null) this.hasText = true;
-    else this.sum += n;
+    else {
+      this.sum += n;
+      this.min = Math.min(this.min, n);
+      this.max = Math.max(this.max, n);
+    }
     this.labels.push(label);
   }
 
   get out(): OutCell {
+    // Количество — просто число: формат даты или денег ему не нужен.
+    if (this.how === 'count') return { v: this.count };
     if (!this.first) return EMPTY;
     if (this.count === 1) return this.first;
     // Есть хотя бы один текст — сумма не имеет смысла, перечисляем всё.
-    if (this.hasText) return text([...new Set(this.labels)].join(', '), this.first.style);
+    if (this.hasText || this.how === 'list') return text([...new Set(this.labels)].join(', '), this.first.style);
     // Двоичные дроби: 0,1 + 0,2 не должно показать 0,30000000000000004.
-    return { v: Number(this.sum.toFixed(10)), style: this.first.style };
+    const n = this.how === 'avg' ? this.sum / this.count : this.how === 'max' ? this.max : this.how === 'min' ? this.min : this.sum;
+    return { v: Number(n.toFixed(10)), style: this.first.style };
   }
 }
 
@@ -439,6 +459,7 @@ export const rowsToColumns = defineOp({
     rows: z.array(zColumn).min(1).describe(t('schema.pivotRows')),
     column: zColumn.describe(t('schema.pivotColumn')),
     values: zColumn.describe(t('schema.pivotValues')),
+    how: zHow,
     to: zResultSheet,
   }),
   check(wb, p) {
@@ -465,7 +486,7 @@ export const rowsToColumns = defineOp({
       const lk = id.join('\u0001');
       const line = lines.get(lk) ?? { id: ids.map((c) => outCell(wb, sheet, r, c)), cells: new Map<string, Cellful>() };
       lines.set(lk, line);
-      const cell = line.cells.get(hk) ?? new Cellful();
+      const cell = line.cells.get(hk) ?? new Cellful(p.how);
       line.cells.set(hk, cell);
       cell.add(wb.value(sheet, r, val), outCell(wb, sheet, r, val), shown(wb, sheet, r, val));
       if (cell.count === 2) joined++;
@@ -479,7 +500,7 @@ export const rowsToColumns = defineOp({
     ];
     const widths = wb.meta.get(sheet)!.colWidths;
     const name = writeSheet(wb, p.to ?? t('op.rowsToColumns.sheet'), grid, ids.map((c) => widths.get(c)));
-    const notes = joined > 0 ? [t('note.pivotJoined', { n: joined })] : [];
+    const notes = joined > 0 ? [t(p.how === 'sum' ? 'note.pivotJoined' : 'note.pivotJoinedHow', { n: joined, how: t(`how.${p.how}`) })] : [];
     return {
       description: t('op.rowsToColumns.done', { col: wb.colLabel(sheet, col), values: wb.colLabel(sheet, val), rows: lines.size, cols: heads.size, sheet: name }),
       overwritten: 0,
@@ -498,6 +519,7 @@ export const combineRows = defineOp({
     sheet: zSheet,
     key: z.array(zColumn).min(1).describe(t('schema.combineKey')),
     sum: z.array(zColumn).min(1).describe(t('schema.combineSum')),
+    how: zHow,
     to: zResultSheet,
   }),
   check(wb, p) {
@@ -523,7 +545,7 @@ export const combineRows = defineOp({
       // Строка без ключа ни с чем не складывается — остаётся сама собой.
       const k = parts.every((x) => !x) ? `\u0002${r}` : parts.join('\u0001');
       let g = groups.get(k);
-      if (!g) groups.set(k, (g = { cells, totals: new Map([...sum].map((c) => [c, new Cellful()])) }));
+      if (!g) groups.set(k, (g = { cells, totals: new Map([...sum].map((c) => [c, new Cellful(p.how)])) }));
       else
         cols.forEach((c, i) => {
           if (sum.has(c) || key.includes(c)) return;
@@ -540,6 +562,6 @@ export const combineRows = defineOp({
     const name = writeSheet(wb, p.to ?? t('op.combineRows.sheet'), grid, cols.map((c) => widths.get(c)));
     const notes = differs > 0 ? [t('note.combineDiffers', { n: differs })] : [];
     if (hasFormulas(wb, sheet, cols)) notes.push(t('note.valuesOnly'));
-    return { description: t('op.combineRows.done', { key: names(key), sum: names(sum), from: total, rows: groups.size, sheet: name }), overwritten: 0, notes };
+    return { description: t('op.combineRows.done', { how: t(`how.${p.how}`), key: names(key), sum: names(sum), from: total, rows: groups.size, sheet: name }), overwritten: 0, notes };
   },
 });

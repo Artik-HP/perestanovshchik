@@ -13,18 +13,18 @@ import { norm, splitList, stemPhrase, unquote } from './words';
 
 type Rule = (s: string, ctx: ParseContext) => OpCall[] | null;
 
-const DEST = '(?:на\\s+лист\\s+.+|в\\s+лист\\s+.+|в\\s+(?:самое\\s+)?начало|в\\s+(?:самый\\s+)?конец|наверх|вниз)';
-const COLUMN = '(?:столбец|столбц[а-яё]*|колонк[а-яё]*)';
-const NOUN = '(?:строк[а-яё]*|запис[а-яё]*|товар[а-яё]*|позици[а-яё]*|заказ[а-яё]*)';
+export const DEST = '(?:(?:после|перед)\\s+строк[а-яё]+\\s+\\d+|на\\s+лист\\s+.+|в\\s+лист\\s+.+|в\\s+(?:самое\\s+)?начало|в\\s+(?:самый\\s+)?конец|наверх|вниз)';
+export const COLUMN = '(?:столбец|столбц[а-яё]*|колонк[а-яё]*)';
+export const NOUN = '(?:строк[а-яё]*|запис[а-яё]*|товар[а-яё]*|позици[а-яё]*|заказ[а-яё]*)';
 const COPY = /^(?:скопируй|копируй|скопировать|продублируй)(?:те)?\s+/i;
-const re = (s: string) => new RegExp(s, 'i');
+export const re = (s: string) => new RegExp(s, 'i');
 
-const count = (s: string): number | null => (/^\d+$/.test(s) ? +s : (NUMBER_WORDS[norm(s)] ?? null));
+export const count = (s: string): number | null => (/^\d+$/.test(s) ? +s : (NUMBER_WORDS[norm(s)] ?? null));
 /** Снимает «скопируй» с начала фразы: глагол решает, копия это или перенос. */
-const verb = (s: string): [boolean, string] => (COPY.test(s) ? [true, s.replace(COPY, '')] : [false, s]);
+export const verb = (s: string): [boolean, string] => (COPY.test(s) ? [true, s.replace(COPY, '')] : [false, s]);
 
 /** Лист книги по названию из команды (падеж не важен). */
-function sheetOf(raw: string, ctx: ParseContext): string | null {
+export function sheetOf(raw: string, ctx: ParseContext): string | null {
   const name = unquote(raw.replace(/^лист[а-яё]*\s+/i, ''));
   const exact = ctx.sheets.find((x) => norm(x) === norm(name));
   if (exact) return exact;
@@ -33,7 +33,7 @@ function sheetOf(raw: string, ctx: ParseContext): string | null {
 }
 
 /** Один столбец: заголовок в любом падеже или буква (буква — только со словом «столбец» или заглавная). */
-function oneColumn(raw: string, ctx: ParseContext): string | null {
+export function oneColumn(raw: string, ctx: ParseContext): string | null {
   const h = headerOf(raw, ctx);
   if (h) return h;
   const word = re(`^${COLUMN}\\s+`).test(raw.trim());
@@ -43,11 +43,11 @@ function oneColumn(raw: string, ctx: ParseContext): string | null {
   return lettersToCol(name.toUpperCase()) < total ? `#${name.toUpperCase()}` : null;
 }
 
-const MONTH = /^(?:янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек|січ|лют|бер|кві|тра|чер|лип|сер|вер|жов|лис|гру)[а-яёії]*\.?(?:\s*\d{2,4})?$/i;
-const STORE = /^(?:т|t|маг(?:азин)?\.?\s*№?)\s*\d+$/i;
+export const MONTH = /^(?:янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек|січ|лют|бер|кві|тра|чер|лип|сер|вер|жов|лис|гру)[а-яёії]*\.?(?:\s*\d{2,4})?$/i;
+export const STORE = /^(?:т|t|маг(?:азин)?\.?\s*№?)\s*\d+$/i;
 
 /** «Янв, Фев и Мар», «с Янв по Дек», «столбцы C–F» → все названные столбцы; null — хотя бы один не нашёлся. */
-function columnList(raw: string, ctx: ParseContext): string[] | null {
+export function columnList(raw: string, ctx: ParseContext): string[] | null {
   const text = raw.trim().replace(/^все\s+/i, '');
   const prefix = re(`^${COLUMN}\\s+`).exec(text)?.[0] ?? '';
   const body = text.slice(prefix.length);
@@ -61,6 +61,9 @@ function columnList(raw: string, ctx: ParseContext): string[] | null {
     const [a, b] = [at(span[1]), at(span[2])];
     if (a >= 0 && b > a) return Array.from({ length: b - a + 1 }, (_, i) => ctx.headers[a + i] || `#${colToLetters(a + i)}`);
   }
+  // «по магазину», когда есть столбец «Магазин», — это он один, а не «Т1» и «Т9».
+  const single = !/^все\s/i.test(raw.trim()) && /^(?:месяц(?:а|у|ем|е)?|магазин(?:а|у|ом|е)?|точк(?:а|у|е|ой))$/i.test(body) ? oneColumn(body, ctx) : null;
+  if (single) return [single];
   // «все месяцы», «магазины Т1…Т9»: столбцы узнаются по самим названиям.
   const kind = /^месяц[а-яё]*$/i.test(body) ? MONTH : /^(?:магазин[а-яё]*|точк[а-яё]*)$/i.test(body) ? STORE : null;
   const alike = kind ? ctx.headers.filter((h) => kind.test(h)) : [];
@@ -76,10 +79,10 @@ function destination(text: string, ctx: ParseContext): unknown {
 }
 
 /** Копировать можно только на лист: «скопируй … в конец» — не эта команда. */
-function withTo(op: string, params: Record<string, unknown>, copy: boolean, dest: string | undefined, ctx: ParseContext): OpCall[] | null {
+export function withTo(op: string, params: Record<string, unknown>, copy: boolean, dest: string | undefined, ctx: ParseContext): OpCall[] | null {
   if (dest) {
     const to = destination(dest, ctx);
-    if (to === undefined || (copy && typeof to === 'string')) return null;
+    if (to === undefined || (copy && !(typeof to === 'object' && to !== null && 'sheet' in to))) return null;
     params.to = to;
   } else if (copy) return null;
   if (copy) params.copy = true;
@@ -91,6 +94,7 @@ function withTo(op: string, params: Record<string, unknown>, copy: boolean, dest
 const SEPARATORS: [RegExp, string, string][] = [
   // [слово, чем делить, чем соединять]
   [/^пробел/i, ' ', ' '],
+  [/^(?:перенос|нов[а-яё]+\s+строк)/i, '\n', '\n'],
   [/^точк[а-яё]*\s+с\s+запят/i, ';', '; '],
   [/^запят/i, ',', ', '],
   [/^точк/i, '.', '. '],
@@ -105,7 +109,7 @@ const SEPARATORS: [RegExp, string, string][] = [
   [/^слов/i, ' ', ' '],
 ];
 
-function separator(raw: string, join: boolean): string | null {
+export function separator(raw: string, join: boolean): string | null {
   const text = raw.trim().replace(/^(?:разделител[а-яё]*|знак[а-яё]*|символ[а-яё]*|букв[а-яё]*)\s+/i, '');
   const known = SEPARATORS.find(([r]) => r.test(text));
   if (known) return join ? known[2] : known[1];

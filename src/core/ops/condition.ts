@@ -1,11 +1,12 @@
 // «Переместить по условию»: строки, где …, — на другой лист, в начало или в конец таблицы.
 import { compilePattern } from '../criteria';
 import { z } from 'zod';
-import type { CellValue } from 'hyperformula';
+import type { CellValue, RawCellContent } from 'hyperformula';
 import { cellKey } from '../address';
 import { t } from '../i18n';
 import { OpError } from '../errors';
-import { copyCells, relocate } from '../relocate';
+import { shiftRelative } from '../formula-refs';
+import { relocate } from '../relocate';
 import type { Workbook } from '../workbook';
 import { moveAxisBlocks, removeAxisItems, zSheet } from './common';
 import { zCondition, type CondOp, type Condition } from '../condition-schema';
@@ -13,13 +14,34 @@ import { defineOp, type OpResult } from './types';
 
 export { zCondition };
 
+/** Куда отправить отобранные строки: на лист, в начало, в конец, перед строкой или после строки с номером. */
+export const zRowsTo = z
+  .union([
+    z.object({ sheet: z.string().min(1).describe(t('schema.destSheet')) }),
+    z.object({ before: z.number().int().min(1) }),
+    z.object({ after: z.number().int().min(1) }),
+    z.enum(['start', 'end']),
+  ])
+  .describe(t('schema.condTarget'));
+export type RowsTo = z.infer<typeof zRowsTo>;
+
+/** Копия строк в тот же лист не имеет смысла: появились бы дубли рядом с исходными. */
+export function checkRowsTo(wb: Workbook, sheet: number, p: { copy: boolean; to: RowsTo }): void {
+  const { to } = p;
+  if (typeof to === 'object' && 'sheet' in to) return;
+  if (p.copy) throw new OpError('copyNeedsSheet');
+  if (typeof to === 'string') return;
+  const row = 'before' in to ? to.before : to.after;
+  // Над заголовком строкам не место: таблица осталась бы без названий столбцов.
+  if ('before' in to && row === 1) throw new OpError('aboveHeader');
+  if (row > wb.size(sheet).rows) throw new OpError('rowOutOfRange', { row, sheet: wb.sheetName(sheet) });
+}
+
 const schema = z.object({
   sheet: zSheet,
   conditions: z.array(zCondition).min(1),
   join: z.enum(['and', 'or']).default('and').describe(t('schema.join')),
-  to: z
-    .union([z.object({ sheet: z.string().min(1).describe(t('schema.destSheet')) }), z.enum(['start', 'end'])])
-    .describe(t('schema.condTarget')),
+  to: zRowsTo,
   copy: z.boolean().default(false).describe(t('schema.condCopy')),
 });
 
@@ -155,7 +177,7 @@ export const moveRowsByCondition = defineOp({
   check(wb, p) {
     const sheet = wb.sheetId(p.sheet);
     for (const c of p.conditions) wb.resolveColumn(sheet, c.column);
-    if (p.copy && typeof p.to === 'string') throw new OpError('copyNeedsSheet');
+    checkRowsTo(wb, sheet, p);
   },
   apply(wb, p) {
     const sheet = wb.sheetId(p.sheet);
@@ -173,19 +195,22 @@ export function moveMatchedRows(
   wb: Workbook,
   sheet: number,
   matched: number[],
-  to: 'start' | 'end' | { sheet: string },
+  to: RowsTo,
   copy: boolean,
   cond: string,
 ): OpResult {
     const first = wb.hasHeader(sheet) ? 1 : 0;
-    const { rows, cols } = wb.size(sheet);
+    const { rows } = wb.size(sheet);
     if (matched.length === 0) {
       return { description: t(copy ? 'op.moveRowsByCondition.noneCopy' : 'op.moveRowsByCondition.none', { cond }), overwritten: 0, notes: [] };
     }
 
-    if (to === 'start' || to === 'end') {
-      moveAxisBlocks(wb, sheet, 'row', matched, to === 'start' ? first : rows);
-      const where = t(to === 'start' ? 'where.start' : 'where.end');
+    if (typeof to === 'string' || !('sheet' in to)) {
+      // Место «перед строкой 1» — это под заголовком: строка заголовков остаётся первой.
+      const at = to === 'start' ? first : to === 'end' ? rows : Math.max('before' in to ? to.before - 1 : to.after, first);
+      moveAxisBlocks(wb, sheet, 'row', matched, at);
+      const where =
+        to === 'start' || to === 'end' ? t(to === 'start' ? 'where.start' : 'where.end') : 'before' in to ? t('where.beforeRow', { row: to.before }) : t('where.afterRow', { row: to.after });
       return {
         description: t('op.moveRowsByCondition.done', { cond, where, count: matched.length }),
         overwritten: 0,
@@ -193,62 +218,90 @@ export function moveMatchedRows(
       };
     }
 
-    // На другой лист: создаём его (с копией заголовков), дописываем строки в конец, источник «схлопываем».
-    let dest: number;
-    let destStart: number;
-    try {
-      dest = wb.sheetId(to.sheet);
-      destStart = wb.size(dest).rows;
-    } catch {
-      dest = wb.addSheet(to.sheet);
-      destStart = 0;
-      if (first === 1) {
-        const header = Array.from({ length: cols }, (_, c) => wb.raw(sheet, 0, c));
-        wb.mutate(() => wb.hf.setCellContents({ sheet: dest, row: 0, col: 0 }, [header]));
-        const sm = wb.meta.get(sheet)!;
-        const dm = wb.metaW(dest);
-        for (let c = 0; c < cols; c++) {
-          const cm = sm.cells.get(cellKey(0, c));
-          if (cm) dm.cells.set(cellKey(0, c), structuredClone(cm));
-          const w = sm.colWidths.get(c);
-          if (w !== undefined) dm.colWidths.set(c, w);
-        }
-        destStart = 1;
-      }
-    }
-
-    const destRow = new Map(matched.map((r, i) => [r, destStart + i]));
-    const last = Math.max(cols - 1, 0);
-    if (copy) {
-      // Копия: источник не трогаем; относительные ссылки в формулах сдвигаются, как при «Копировать».
-      let overwritten = 0;
-      for (const [r, dr] of destRow) overwritten += copyCells(wb, { sheet, rect: { r1: r, c1: 0, r2: r, c2: last } }, { sheet: dest, row: dr, col: 0 }).overwritten;
-      return {
-        description: t('op.moveRowsByCondition.copied', { cond, where: t('where.sheet', { sheet: wb.sheetName(dest) }), count: matched.length }),
-        overwritten,
-        notes: [],
-      };
-    }
-    const { overwritten } = relocate(wb, {
-      sources: matched.map((r) => ({ sheet, rect: { r1: r, c1: 0, r2: r, c2: last } })),
-      map: (x) => ({ sheet: dest, row: destRow.get(x.row)!, col: x.col }),
-    });
-    const heights = wb.meta.get(sheet)!.rowHeights;
-    for (const [r, dr] of destRow) {
-      const h = heights.get(r);
-      if (h !== undefined) wb.metaW(dest).rowHeights.set(dr, h);
-    }
-
-    // Убираем опустевшие строки источника.
-    removeAxisItems(wb, sheet, 'row', matched);
-
+    const { overwritten, names } = sendRows(wb, sheet, [{ rows: matched, sheet: to.sheet }], copy);
     return {
-      description: t('op.moveRowsByCondition.done', {
-        cond,
-        where: t('where.sheet', { sheet: wb.sheetName(dest) }),
-        count: matched.length,
-      }),
+      description: t(copy ? 'op.moveRowsByCondition.copied' : 'op.moveRowsByCondition.done', { cond, where: t('where.sheet', { sheet: names[0] }), count: matched.length }),
       overwritten,
       notes: [],
     };
+}
+
+/** Лист для строк: существующий или новый с копией строки заголовков. Возвращает id и первую свободную строку. */
+function destination(wb: Workbook, sheet: number, name: string): { id: number; start: number } {
+  try {
+    const id = wb.sheetId(name);
+    return { id, start: wb.size(id).rows };
+  } catch {
+    // листа ещё нет
+  }
+  const id = wb.addSheet(name);
+  if (!wb.hasHeader(sheet)) return { id, start: 0 };
+  const { cols } = wb.size(sheet);
+  const header = Array.from({ length: cols }, (_, c) => wb.raw(sheet, 0, c));
+  wb.mutate(() => wb.hf.setCellContents({ sheet: id, row: 0, col: 0 }, [header]));
+  const sm = wb.meta.get(sheet)!;
+  const dm = wb.metaW(id);
+  for (let c = 0; c < cols; c++) {
+    const cm = sm.cells.get(cellKey(0, c));
+    if (cm) dm.cells.set(cellKey(0, c), structuredClone(cm));
+    const w = sm.colWidths.get(c);
+    if (w !== undefined) dm.colWidths.set(c, w);
+  }
+  return { id, start: 1 };
+}
+
+/**
+ * Отправляет строки на листы — сразу все группы одним переносом. По одной группе за раз таблица
+ * каждый раз сжималась бы заново: 100 листов — 100 проходов по всей книге.
+ */
+export function sendRows(wb: Workbook, sheet: number, groups: { rows: number[]; sheet: string }[], copy: boolean): { overwritten: number; names: string[] } {
+  const { cols } = wb.size(sheet);
+  const last = Math.max(cols - 1, 0);
+  const free = new Map<number, number>();
+  const at = new Map<number, { sheet: number; row: number }>();
+  const names = groups.map((g) => {
+    const dest = destination(wb, sheet, g.sheet);
+    let row = free.get(dest.id) ?? dest.start;
+    for (const r of g.rows) at.set(r, { sheet: dest.id, row: row++ });
+    free.set(dest.id, row);
+    return wb.sheetName(dest.id);
+  });
+  const heights = wb.meta.get(sheet)!.rowHeights;
+  const rows = [...at.keys()];
+  let overwritten = 0;
+  if (copy) {
+    // Копия: источник не трогаем; относительные ссылки в формулах сдвигаются, как при «Копировать».
+    // Строки дописываются под таблицей, поэтому затирать нечего; каждый лист пишется одним куском.
+    const styles = wb.meta.get(sheet)!.cells;
+    const parts = new Map<number, { row: number; grid: RawCellContent[][] }>();
+    for (const [r, d] of at) {
+      const line = Array.from({ length: cols }, (_, c) => {
+        const v = wb.raw(sheet, r, c);
+        return typeof v === 'string' && v.startsWith('=') ? shiftRelative(v, d.row - r, 0) : v;
+      });
+      const part = parts.get(d.sheet);
+      if (part) part.grid.push(line);
+      else parts.set(d.sheet, { row: d.row, grid: [line] });
+    }
+    wb.mutate(() => {
+      for (const [id, p] of parts) wb.hf.setCellContents({ sheet: id, row: p.row, col: 0 }, p.grid);
+    });
+    for (const [r, d] of at)
+      for (let c = 0; c < cols; c++) {
+        const cm = styles.get(cellKey(r, c));
+        if (cm) wb.metaW(d.sheet).cells.set(cellKey(d.row, c), structuredClone(cm));
+      }
+  } else {
+    overwritten = relocate(wb, {
+      sources: rows.map((r) => ({ sheet, rect: { r1: r, c1: 0, r2: r, c2: last } })),
+      map: (x) => ({ ...at.get(x.row)!, col: x.col }),
+    }).overwritten;
+  }
+  for (const [r, d] of at) {
+    const h = heights.get(r);
+    if (h !== undefined) wb.metaW(d.sheet).rowHeights.set(d.row, h);
+  }
+  // Убираем опустевшие строки источника.
+  if (!copy) removeAxisItems(wb, sheet, 'row', rows);
+  return { overwritten, names };
 }

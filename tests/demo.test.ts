@@ -108,4 +108,20 @@ describe('Демо.xlsx', () => {
     expect(r.ok).toBe(false);
     expect(val('Итоги', 'B4')).toBe(63090);
   });
+
+  it('примеры меню «Расстановка» и команд о расстановке из инструкции', async () => {
+    expect((await run('Заказы', 'раздай строки по очереди на 3 листа')).ok).toBe(true);
+    expect(wb.sheetNames().filter((n) => /^Часть/.test(n)).map((n) => wb.size(sheet(n)).rows)).toEqual([5, 5, 5]);
+    await svc.undo(docId);
+    expect((await run('Заказы', 'распредели заказы между Аня, Борис и Вера')).ok).toBe(true);
+    expect(wb.sheetNames()).toEqual(expect.arrayContaining(['Аня', 'Борис', 'Вера']));
+    await svc.undo(docId);
+    expect((await run('Заказы', 'добавь итоги по Клиенту, сложив Сумму')).ok).toBe(true);
+    const last = wb.size(sheet('С итогами')).rows;
+    expect([val('С итогами', `B${last}`), val('С итогами', `F${last}`)]).toEqual(['Всего', 63090]);
+    await svc.undo(docId);
+    expect((await run('Заказы', 'средняя цена по клиенту')).ok).toBe(true);
+    await svc.undo(docId);
+    expect(wb.sheetNames()).toEqual(['Заказы', 'Итоги', 'Склад']);
+  });
 });

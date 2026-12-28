@@ -102,7 +102,7 @@ describe('Свои слова', () => {
     expect(await page.getByTestId('command-input').inputValue()).toBe(text);
   });
 
-  it('меню «Таблица»: каждый пункт открывает свою заготовку с готовой командой', async () => {
+  it('меню «Таблица» и «Расстановка»: каждый пункт открывает свою заготовку с готовой командой', async () => {
     const seen = new Set<string>();
     for (const cmd of Object.keys(TEMPLATE_COMMANDS)) {
       await app.evaluate(({ BrowserWindow }, c) => BrowserWindow.getAllWindows()[0].webContents.send('menu', c), cmd);
@@ -115,6 +115,23 @@ describe('Свои слова', () => {
       await dlg.waitFor({ state: 'detached' });
     }
     expect(seen.size).toBe(Object.keys(TEMPLATE_COMMANDS).length);
+    expect(await headers()).toBe(START);
+  });
+
+  it('меню «Расстановка»: раздать строки поровну — новые листы, одно Ctrl+Z убирает их', async () => {
+    const sheets = () => page.locator('.sheet-tabs [role="tab"]').allInnerTexts();
+    const before = await sheets();
+    // В непустой строке команд Ctrl+Z правит её текст, а не таблицу.
+    await page.getByTestId('command-input').fill('');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'dealRows'));
+    const dlg = page.getByTestId('templates');
+    await dlg.waitFor();
+    await page.screenshot({ path: join(shots, 'arrange-menu.png') });
+    await dlg.getByRole('button', { name: 'Выполнить' }).click();
+    await until(async () => (await page.getByText('Часть 3', { exact: true }).count()) > 0, 'появились три листа');
+    await undo();
+    await until(async () => (await page.getByText('Часть 3', { exact: true }).count()) === 0, 'листы исчезли');
+    expect(await sheets()).toEqual(before);
     expect(await headers()).toBe(START);
   });
 

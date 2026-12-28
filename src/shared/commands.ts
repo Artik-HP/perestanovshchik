@@ -117,10 +117,37 @@ export const MENU: { menu: string; items: (CommandDef | '-')[] }[] = [
       { cmd: 'columnsToRows' },
       { cmd: 'rowsToColumns' },
       { cmd: 'combineRows' },
+      { cmd: 'averageRows' },
+      { cmd: 'listInCell' },
+      { cmd: 'splitToRows' },
+      { cmd: 'insertTotals' },
       { cmd: 'shiftTable' },
       '-',
+      { cmd: 'columnsToSheets' },
       { cmd: 'copySheet' },
       { cmd: 'collectSheets' },
+    ],
+  },
+  {
+    menu: 'menu.arrange',
+    items: [
+      { cmd: 'mixRows' },
+      { cmd: 'alternateRows' },
+      { cmd: 'randomRows' },
+      { cmd: 'rowsNear' },
+      { cmd: 'rowsBetween' },
+      { cmd: 'dealRows' },
+      { cmd: 'spaceRows' },
+      '-',
+      { cmd: 'columnsLike' },
+      { cmd: 'columnsByTotal' },
+      { cmd: 'columnsByText' },
+      { cmd: 'stackColumns' },
+      { cmd: 'swapValues' },
+      { cmd: 'shiftValues' },
+      '-',
+      { cmd: 'orderSheets' },
+      { cmd: 'sheetsSideBySide' },
     ],
   },
   {
@@ -143,7 +170,7 @@ export const MENU: { menu: string; items: (CommandDef | '-')[] }[] = [
   },
 ];
 
-/** Пункты меню «Таблица» открывают окно заготовок сразу на нужной: поля уже заполнены по таблице. */
+/** Пункты меню «Таблица» и «Расстановка» открывают окно заготовок сразу на нужной: поля уже заполнены по таблице. */
 export const TEMPLATE_COMMANDS: Record<string, string> = {
   topRows: 'rows-8',
   everyNth: 'rows-9',
@@ -159,6 +186,26 @@ export const TEMPLATE_COMMANDS: Record<string, string> = {
   shiftTable: 'reshape-7',
   copySheet: 'sheets-3',
   collectSheets: 'sheets-4',
+  splitToRows: 'reshape-8',
+  insertTotals: 'reshape-9',
+  columnsToSheets: 'reshape-10',
+  listInCell: 'reshape-11',
+  averageRows: 'reshape-12',
+  mixRows: 'rows-12',
+  alternateRows: 'rows-13',
+  randomRows: 'rows-14',
+  rowsNear: 'rows-15',
+  rowsBetween: 'rows-16',
+  dealRows: 'rows-17',
+  spaceRows: 'rows-18',
+  columnsLike: 'columns-11',
+  columnsByTotal: 'columns-12',
+  columnsByText: 'columns-13',
+  stackColumns: 'columns-14',
+  swapValues: 'columns-15',
+  shiftValues: 'columns-16',
+  sheetsSideBySide: 'sheets-5',
+  orderSheets: 'sheets-6',
 };
 
 /** Действия мышью — для окна «Горячие клавиши». */

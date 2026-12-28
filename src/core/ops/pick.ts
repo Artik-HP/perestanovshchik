@@ -9,23 +9,15 @@ import { buildClip, pasteClip } from '../transfer';
 import { norm, stem } from '../words';
 import { isEmptyContent, type Workbook } from '../workbook';
 import { moveAxisBlocks, removeAxisItems, resolveMerges, zColumn, zSheet } from './common';
-import { asNumber, moveMatchedRows } from './condition';
+import { asNumber, checkRowsTo, moveMatchedRows, zRowsTo } from './condition';
 import { defineOp } from './types';
 
-const zTo = z
-  .union([z.object({ sheet: z.string().min(1).describe(t('schema.destSheet')) }), z.enum(['start', 'end'])])
-  .default('end')
-  .describe(t('schema.condTarget'));
-const zCopy = z.boolean().default(false).describe(t('schema.condCopy'));
-
-/** Копия строк в тот же лист не имеет смысла: появились бы дубли рядом с исходными. */
-function checkCopy(p: { copy: boolean; to: unknown }): void {
-  if (p.copy && typeof p.to === 'string') throw new OpError('copyNeedsSheet');
-}
+export const zTo = zRowsTo.default('end').describe(t('schema.condTarget'));
+export const zCopy = z.boolean().default(false).describe(t('schema.condCopy'));
 
 /** Перенос «на этот же лист» дописал бы строки в конец и сдвинул номера — просим назвать другой лист. */
-function checkOtherSheet(wb: Workbook, sheet: number, to: unknown): void {
-  if (!to || typeof to !== 'object') return;
+export function checkOtherSheet(wb: Workbook, sheet: number, to: unknown): void {
+  if (!to || typeof to !== 'object' || !('sheet' in to)) return;
   let dest: number;
   try {
     dest = wb.sheetId((to as { sheet: string }).sheet);
@@ -49,7 +41,7 @@ export const moveEveryNth = defineOp({
     copy: zCopy,
   }),
   check(wb, p) {
-    checkCopy(p);
+    checkRowsTo(wb, wb.sheetId(p.sheet), p);
     checkOtherSheet(wb, wb.sheetId(p.sheet), p.to);
   },
   apply(wb, p) {
@@ -80,7 +72,7 @@ export const moveTopRows = defineOp({
   check(wb, p) {
     const sheet = wb.sheetId(p.sheet);
     wb.resolveColumn(sheet, p.column);
-    checkCopy(p);
+    checkRowsTo(wb, sheet, p);
     checkOtherSheet(wb, sheet, p.to);
   },
   apply(wb, p) {
@@ -138,7 +130,7 @@ export const moveRowsByText = defineOp({
   check(wb, p) {
     const sheet = wb.sheetId(p.sheet);
     for (const c of p.columns ?? []) wb.resolveColumn(sheet, c);
-    checkCopy(p);
+    checkRowsTo(wb, sheet, p);
     checkOtherSheet(wb, sheet, p.to);
   },
   apply(wb, p) {

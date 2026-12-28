@@ -142,7 +142,22 @@ export function moveAxisBlocks(wb: Workbook, sheet: number, axis: Axis, selected
     for (let i = at; i < size; i++) if (!sel.has(i)) next.push(i);
     const moves = () => {
       const list: RowMove[] = [];
-      walk((...m) => list.push(m));
+      if (blocks.some((b, k) => k > 0 && b[0] < blocks[k - 1][0])) {
+        walk((...m) => list.push(m));
+        return list;
+      }
+      // Куски идут сверху вниз, поэтому место каждого известно без проигрывания всех переносов по очереди.
+      let above = 0; // уже перенесено строк, стоявших выше места вставки
+      let below = 0; // и ниже него
+      for (const block of blocks) {
+        const n = block.length;
+        const up = block[0] >= at;
+        const start = up ? block[0] : block[0] - above;
+        const target = at + below;
+        if (target !== start + n) list.push([start, n, target]);
+        if (up) below += n;
+        else above += n;
+      }
       return list;
     };
     if (moveRowsInBulk(wb, sheet, next, moves)) cur = next;

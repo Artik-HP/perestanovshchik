@@ -6,9 +6,9 @@ import { t } from '../i18n';
 import { remapAxis } from '../meta';
 import { isEmptyContent, type Workbook } from '../workbook';
 import { moveAxisBlocks, permuteColumns, resolveMerges, rowsLabel, zColumn, zSheet } from './common';
-import { defineOp } from './types';
+import { defineOp, type OpContext } from './types';
 
-const zColTarget = z
+export const zColTarget = z
   .union([
     z.object({ before: zColumn }),
     z.object({ after: zColumn }),
@@ -29,7 +29,7 @@ const zRowTarget = z
   ])
   .describe(t('schema.rowTarget'));
 
-function whereLabel(target: 'start' | 'end' | { before: string } | { after: string }, label: (x: string) => string): string {
+export function whereLabel(target: 'start' | 'end' | { before: string } | { after: string }, label: (x: string) => string): string {
   if (target === 'start') return t('where.start');
   if (target === 'end') return t('where.end');
   if ('before' in target) return t('where.before', { target: label(target.before) });
@@ -52,7 +52,7 @@ const moveColumnsSchema = z.object({
   target: zColTarget,
 });
 
-function colInsertIndex(wb: Workbook, sheet: number, target: z.infer<typeof zColTarget>): number {
+export function colInsertIndex(wb: Workbook, sheet: number, target: z.infer<typeof zColTarget>): number {
   if (target === 'start') return 0;
   if (target === 'end') return wb.size(sheet).cols;
   if ('before' in target) return wb.resolveColumn(sheet, target.before);
@@ -168,6 +168,20 @@ function reorderWant(wb: Workbook, sheet: number, p: z.infer<typeof reorderSchem
   return want;
 }
 
+/** Новый порядок столбцов невозможен, если он разрывает объединённую ячейку. want[место] = прежний номер. */
+export function checkColumnMerges(wb: Workbook, sheet: number, want: number[], ctx: OpContext): void {
+  const moved = new Set(want.filter((orig, pos) => orig !== pos));
+  for (const r of wb.meta.get(sheet)!.merges) {
+    if (r.c1 === r.c2) continue;
+    for (let c = r.c1; c <= r.c2; c++) {
+      if (moved.has(c)) {
+        if (ctx.mergePolicy === 'ask') resolveMerges(wb, sheet, 'col', new Set([c]), 'ask', []);
+        throw new OpError('mergeBlocksReorder', { range: `${colToLetters(r.c1)}${r.r1 + 1}:${colToLetters(r.c2)}${r.r2 + 1}` });
+      }
+    }
+  }
+}
+
 export const reorderColumns = defineOp({
   name: 'reorderColumns',
   title: t('op.reorderColumns.title'),
@@ -175,17 +189,7 @@ export const reorderColumns = defineOp({
   schema: reorderSchema,
   check(wb, p, ctx) {
     const sheet = wb.sheetId(p.sheet);
-    const want = reorderWant(wb, sheet, p);
-    const moved = new Set(want.filter((orig, pos) => orig !== pos));
-    for (const r of wb.meta.get(sheet)!.merges) {
-      if (r.c1 === r.c2) continue;
-      for (let c = r.c1; c <= r.c2; c++) {
-        if (moved.has(c)) {
-          if (ctx.mergePolicy === 'ask') resolveMerges(wb, sheet, 'col', new Set([c]), 'ask', []);
-          throw new OpError('mergeBlocksReorder', { range: `${colToLetters(r.c1)}${r.r1 + 1}:${colToLetters(r.c2)}${r.r2 + 1}` });
-        }
-      }
-    }
+    checkColumnMerges(wb, sheet, reorderWant(wb, sheet, p), ctx);
   },
   apply(wb, p) {
     const sheet = wb.sheetId(p.sheet);
@@ -211,6 +215,7 @@ const sortSchema = z.object({
         column: zColumn,
         descending: z.boolean().optional().describe(t('schema.descending')),
         customOrder: z.array(z.string()).optional().describe(t('schema.customOrder')),
+        as: z.enum(['length', 'calendar']).optional().describe(t('schema.sortAs')),
       }),
     )
     .min(1),
@@ -225,6 +230,45 @@ function typeRank(v: Cell): number {
   if (typeof v === 'string') return 1;
   if (typeof v === 'boolean') return 2;
   return 3;
+}
+
+// i18n-ok: названия месяцев и дней недели в таблицах пользователей, по-русски и по-украински
+const MONTHS = ['янв|січ', 'фев|лют', 'мар|бер', 'апр|кві', 'ма[йя]|тра', 'июн|чер', 'июл|лип', 'авг|сер', 'сен|вер', 'окт|жов', 'ноя|лис', 'дек|гру'].map((x) => new RegExp(`^(?:${x})`)); // i18n-ok
+const DAYS = ['пн|пон', 'вт', 'ср|сер', 'чт|чет', 'пт|пят|п.ят', 'сб|суб', 'вс|вос|нд|нед'].map((x) => new RegExp(`^(?:${x})`)); // i18n-ok
+
+/** Место месяца или дня недели в календаре; чужой текст — после всех. */
+export function calendarPlace(text: string): number {
+  const s = text.trim().toLowerCase();
+  const day = DAYS.findIndex((d) => d.test(s));
+  // «Сер» — и «середа», и «серпень»: день недели узнаём только по полному началу.
+  if (day >= 0 && !/^(?:сер[пз]?|вер)/.test(s)) return day; // i18n-ok
+  if (/^серед/.test(s)) return 2; // i18n-ok
+  const month = MONTHS.findIndex((x) => x.test(s));
+  const year = /(\d{4})/.exec(s);
+  return month < 0 ? Number.MAX_SAFE_INTEGER : month + (year ? +year[1] * 12 : 0);
+}
+
+function sortValue(v: Cell, as?: 'length' | 'calendar'): Cell {
+  if (!as || isEmptyContent(v)) return v;
+  if (as === 'length') return String(v).trim().length;
+  return typeof v === 'number' ? v : calendarPlace(String(v));
+}
+
+/**
+ * Ставит строки данных в новом порядке: order — прежние номера строк (с нуля), сверху вниз.
+ * Строки, которых в списке нет, уходят под него. Ссылки на ячейки при этом не следуют
+ * за значениями, а оформление переезжает вместе со строками — как при сортировке в Excel.
+ */
+export function arrangeRows(wb: Workbook, sheet: number, order: number[]): void {
+  const { rows } = wb.size(sheet);
+  const first = wb.hasHeader(sheet) ? 1 : 0;
+  const newPos = Array.from({ length: rows }, (_, i) => i);
+  const listed = new Set(order);
+  let pos = first;
+  for (const r of order) newPos[r] = pos++;
+  if (listed.size < rows - first) for (let r = first; r < rows; r++) if (!listed.has(r)) newPos[r] = pos++;
+  wb.reorderRows(sheet, newPos);
+  remapAxis(wb.metaW(sheet), 'row', (i) => (i < newPos.length ? newPos[i] : i));
 }
 
 /** Перестановка строк целиком невозможна, если в данных есть объединение на несколько строк. */
@@ -251,10 +295,11 @@ export const sortRows = defineOp({
     const keys = p.keys.map((k) => ({
       col: wb.resolveColumn(sheet, k.column),
       dir: k.descending ? -1 : 1,
+      as: k.as,
       custom: k.customOrder ? new Map(k.customOrder.map((v, i) => [v.trim().toLowerCase(), i])) : undefined,
     }));
     const data = Array.from({ length: rows - first }, (_, i) => first + i);
-    const vals = keys.map((k) => data.map((r) => wb.value(sheet, r, k.col)));
+    const vals = keys.map((k) => data.map((r) => sortValue(wb.value(sheet, r, k.col), k.as)));
     const order = data.map((_, i) => i);
     order.sort((a, b) => {
       for (let ki = 0; ki < keys.length; ki++) {
@@ -283,13 +328,7 @@ export const sortRows = defineOp({
       }
       return a - b; // устойчивая сортировка
     });
-    // setRowOrder: newPos[старая строка] = новая позиция. Ссылки на ячейки при сортировке
-    // не следуют за значениями — так же, как в Excel.
-    const newPos = Array.from({ length: rows }, (_, i) => i);
-    order.forEach((oldIdx, pos) => (newPos[first + oldIdx] = first + pos));
-    wb.reorderRows(sheet, newPos);
-    // Оформление при сортировке переезжает вместе со строками.
-    remapAxis(wb.metaW(sheet), 'row', (i) => (i < newPos.length ? newPos[i] : i));
+    arrangeRows(wb, sheet, order.map((i) => first + i));
     const label = p.keys
       .map((k) => wb.colLabel(sheet, wb.resolveColumn(sheet, k.column)) + (k.descending ? t('op.sortRows.desc_suffix') : ''))
       .join(', ');
@@ -315,10 +354,7 @@ export const reverseRows = defineOp({
     const { rows } = wb.size(sheet);
     const count = Math.max(rows - first, 0);
     if (count < 2) return { description: t('op.reverseRows.nothing'), overwritten: 0, notes: [] };
-    // Тот же приём, что у сортировки: setRowOrder переставляет строки за одно действие.
-    const newPos = Array.from({ length: rows }, (_, i) => (i < first ? i : first + rows - 1 - i));
-    wb.reorderRows(sheet, newPos);
-    remapAxis(wb.metaW(sheet), 'row', (i) => (i < newPos.length ? newPos[i] : i));
+    arrangeRows(wb, sheet, Array.from({ length: count }, (_, i) => rows - 1 - i));
     return { description: t('op.reverseRows.done', { count }), overwritten: 0, notes: [] };
   },
 });
