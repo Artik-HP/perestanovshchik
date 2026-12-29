@@ -1,0 +1,83 @@
+# Проверка и сборка «Перестановщика таблиц» на Windows: typecheck, unit- и e2e-тесты, установщик и portable-версия,
+# e2e-тесты на собранной программе, SHA256SUMS. Файлы лежат в артефакте Perestanovshchik-Windows на странице запуска.
+# При публикации релиза на GitHub те же файлы прикрепляются к этому релизу. Сам workflow релизы не создаёт и ничего
+# не подписывает.
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.21.0
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: E2E tests (Electron window)
+        run: npm run test:e2e
+
+      - name: Dependency audit (runtime)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Build installer and portable file
+        run: npm run dist
+
+      - name: E2E tests on the built program
+        run: npm run test:dist
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Set-Location dist
+          $version = (Get-Content ../package.json -Raw | ConvertFrom-Json).version
+          Get-ChildItem -Filter "Perestanovshchik-*-$version.exe" | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii "SHA256SUMS-$version.txt"
+          Get-Content "SHA256SUMS-$version.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Perestanovshchik-Windows
+          path: |
+            dist/Perestanovshchik-*.exe
+            dist/SHA256SUMS-*.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach files to the published release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem dist -Filter "Perestanovshchik-*.exe" | ForEach-Object { $_.FullName }
+          $sums = Get-ChildItem dist -Filter "SHA256SUMS-*.txt" | ForEach-Object { $_.FullName }
+          gh release upload "${{ github.event.release.tag_name }}" @files @sums --clobber
