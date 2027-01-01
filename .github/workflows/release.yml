@@ -1,0 +1,99 @@
+# Кнопка релиза: Actions → «Release» → «Run workflow» → ветка main. Запускается только вручную.
+# Версия берётся из package.json, заголовок и описание — из docs/releases/vX.Y.Z.md (первая строка: «# Заголовок»).
+# Если такая версия уже выпущена, workflow останавливается и ничего не меняет.
+# Сначала собираются и проверяются файлы для Windows, потом релиз публикуется сразу вместе с ними. Упала сборка — релиза
+# нет, и кнопку можно нажать ещё раз. Прикреплять файлы позже нельзя: релиз, созданный с GITHUB_TOKEN, не запускает другие
+# workflow, и «Windows» его не увидит (файлы к релизу, опубликованному руками, он прикрепляет как раньше).
+# Следующий релиз: поднять version в package.json, добавить docs/releases/ с новым номером, слить в main, нажать кнопку.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check version and text
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+
+          [ "$GITHUB_REF" = refs/heads/main ] || fail "Релиз выпускается только из ветки main"
+
+          VERSION="$(jq -r '.version // empty' package.json)"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "В package.json нет версии вида X.Y.Z"
+          TAG="v$VERSION"
+
+          TAGS="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+          if grep -qx "refs/tags/$TAG" <<< "$TAGS"; then
+            fail "Версия $TAG уже выпущена, ничего не изменено. Для нового релиза поднимите version в package.json и добавьте docs/releases/vX.Y.Z.md"
+          fi
+
+          NOTES="docs/releases/$TAG.md"
+          [ -f "$NOTES" ] || fail "Нет файла $NOTES с текстом релиза"
+          head -n 1 "$NOTES" | grep -q '^# .*[^[:space:]]' || fail "Первая строка $NOTES должна быть «# Заголовок релиза»"
+          tail -n +2 "$NOTES" | grep -q '[^[:space:]]' || fail "В $NOTES под заголовком нет описания"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  # Сборка запускает код проекта (npm ci, тесты), поэтому токен у неё только на чтение.
+  build:
+    needs: check
+    uses: ./.github/workflows/windows-build.yml
+
+  # Право на запись есть только у этого задания, и кода из репозитория оно не запускает.
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Perestanovshchik-Windows
+          path: files
+
+      - name: Check files against the checksums
+        working-directory: files
+        run: |
+          ls -l
+          test -s "Perestanovshchik-Setup-$VERSION.exe"
+          test -s "Perestanovshchik-Portable-$VERSION.exe"
+          diff <(sha256sum ./*.exe | sed 's#\./##' | sort) <(tr -d '\r' < "SHA256SUMS-$VERSION.txt" | sort)
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$VERSION"
+          TITLE="$(head -n 1 "docs/releases/$TAG.md" | tr -d '\r' | sed 's/^# *//')"
+          tail -n +2 "docs/releases/$TAG.md" > "$RUNNER_TEMP/notes.md"
+          URL="$(gh release create "$TAG" files/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$TITLE" \
+            --notes-file "$RUNNER_TEMP/notes.md")"
+          echo "Релиз $TAG опубликован: $URL" | tee -a "$GITHUB_STEP_SUMMARY"
