@@ -1,0 +1,63 @@
+# Проверка и сборка на Windows; файлы — в артефакте Perestanovshchik-Windows.
+# Сама не запускается: её вызывают «Windows» (windows.yml) и «Release» (release.yml).
+name: Windows build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    # Проверка запускает код из pull request (npm ci, тесты), поэтому токен здесь только на чтение.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.21.0
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: E2E tests (Electron window)
+        run: npm run test:e2e
+
+      - name: Dependency audit (runtime)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Build installer and portable file
+        run: npm run dist
+
+      - name: E2E tests on the built program
+        run: npm run test:dist
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Set-Location dist
+          $version = (Get-Content ../package.json -Raw | ConvertFrom-Json).version
+          Get-ChildItem -Filter "Perestanovshchik-*-$version.exe" | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content -Encoding ascii "SHA256SUMS-$version.txt"
+          Get-Content "SHA256SUMS-$version.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Perestanovshchik-Windows
+          path: |
+            dist/Perestanovshchik-*.exe
+            dist/SHA256SUMS-*.txt
+          if-no-files-found: error
+          retention-days: 30
